@@ -54,15 +54,15 @@ Anything not listed here isn't supported yet.
 | 🟧 **Texture** | Texture2D, TextureCube, Texture2DArray, VolumeTexture, TextureRenderTarget2D, TextureLightProfile, RuntimeVirtualTexture, PaperSprite, PaperSpriteAtlas |
 | 🟦 **Mesh** | SkeletalMesh, StaticMesh |
 | ⚪ **Physics** | PhysicsAsset, PhysicalMaterial |
-| 🔴 **Animation** | AnimSequence, AnimMontage, PoseAsset, Skeleton, SkeletalMeshLODSettings, BlendSpace, BlendSpace1D, AimOffsetBlendSpace, AimOffsetBlendSpace1D, ControlRigBlueprintGeneratedClass |
-| 🟡 **Sound** | SoundCue and most other sound classes |
+| 🔴 **Animation** | AnimSequence, AnimMontage, PoseAsset, Skeleton, SkeletalMeshLODSettings, BlendSpace, BlendSpace1D, AimOffsetBlendSpace, AimOffsetBlendSpace1D, ControlRigBlueprintGeneratedClass, RigVMBlueprintGeneratedClass |
+| 🟡 **Sound** | SoundCue, SoundWave, MetaSoundSource, MetaSoundPatch, SoundLibrary, plus attenuation, concurrency, class, mix, submix, bus, modulation, reverb and dialogue assets |
 | 🟢 **Curve** | CurveFloat, CurveVector, CurveLinearColor, CurveLinearColorAtlas |
 | 🔵 **Table** | CurveTable, DataTable, MirrorDataTable, StringTable |
 | 🟣 **Data** | DataAsset, CurveExpressionsDataAsset, SlateBrushAsset, SlateWidgetStyleAsset, LandscapeLayerInfoObject, HLODProxy, AnimBoneCompressionSettings, AnimCurveCompressionSettings, FortBakedPropertyMetadataCache, UserDefinedEnum, UserDefinedStruct |
 | ✨ **Effects** | ParticleSystem, VectorFieldStatic |
-| 💫 **Niagara** | NiagaraParameterCollection, NiagaraParameterCollectionInstance, NiagaraParameterDefinitions, NiagaraEffectType, NiagaraDataChannelAsset, NiagaraAssetTagDefinitions, NiagaraValidationRuleSet, NiagaraSimCache, NiagaraSystemReadinessSettings |
+| 💫 **Niagara** | NiagaraSystem, NiagaraEmitter, NiagaraScript, NiagaraParameterCollection, NiagaraParameterCollectionInstance, NiagaraParameterDefinitions, NiagaraEffectType, NiagaraDataChannelAsset, NiagaraAssetTagDefinitions, NiagaraValidationRuleSet, NiagaraSimCache, NiagaraSystemReadinessSettings |
 | 🟩 **Landscape** | LandscapeGrassType, FoliageType_InstancedStaticMesh, FoliageType_Actor |
-| 🟤 **Sequencer** | CameraAnim, ForceFeedbackEffect |
+| 🟤 **Sequencer** | LevelSequence, TemplateSequence, CameraAnimationSequence, MovieSceneSequence, CameraAnim, ForceFeedbackEffect |
 | 🧠 **AI** | BehaviorTree, BlackboardData |
 | 🔤 **UI** | Font, FontFace |
 
