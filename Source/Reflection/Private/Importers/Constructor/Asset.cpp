@@ -455,6 +455,20 @@ bool FAssetUtilities::ConstructAsset(const FString& Path, const FString& RealPat
 	const UClass* Meant = FindClassByType(Type);
 	const bool bUnknowable = Meant != nullptr && (Meant->HasAnyClassFlags(CLASS_Abstract) || Meant == UClass::StaticClass());
 
+	/* A game class deriving from an asset type something imports, which the reader builds with
+	 * the importer of what it derives from once it has the file.
+	 *
+	 * Asked for by its own type nothing matches: an emote's music is an EmoteMusic, which is a
+	 * sound cue template and so a sound cue to everything that plays it, and no importer names
+	 * EmoteMusic. So a montage naming one fetched nothing and its notify was left silent, though
+	 * the same cue reflected on its own came across whole. Only the file's own asset falls back
+	 * that way in the reader, and a reference here always names the file's own asset.
+	 *
+	 * Not for a generated class, which is compiled as the kind of blueprint it is: each kind that
+	 * imports is named by its own importer, and one that isn't is not the blueprint it derives from. */
+	const bool bByAncestor = Meant != nullptr && !bUnknowable && !Meant->IsChildOf(UClass::StaticClass())
+		&& ImportTypes::Cloud::Allowed(Type) && FindFactoryForClassAncestor(Meant) != nullptr;
+
 	const FConstructionScope ConstructionScope(Path);
 
 	/* Handed back unresolved only where the run that already has this file open is going to build it.
@@ -467,7 +481,7 @@ bool FAssetUtilities::ConstructAsset(const FString& Path, const FString& RealPat
 	 * So the question is not whether the file is open. It is whether the run holding it open builds
 	 * this, which is the same question the reader asks of every export it is offered. Asked the same
 	 * way here, a type nobody has taught the reader about still gets fetched rather than dropped. */
-	if (!ConstructionScope.bOwned && (CanImport(Type) || bUnknowable)) {
+	if (!ConstructionScope.bOwned && (CanImport(Type) || bUnknowable || bByAncestor)) {
 		OutObject = FindByReference<T>(RealPath);
 		bSuccess = OutObject != nullptr;
 
@@ -493,7 +507,7 @@ bool FAssetUtilities::ConstructAsset(const FString& Path, const FString& RealPat
 	FString GamePath = Path;
 
 	/* Supported Assets */
-	if (CanImport(Type, true) || IsTexture || bUnknowable) {
+	if (CanImport(Type, true) || IsTexture || bUnknowable || bByAncestor) {
 		if (IsTexture) {
 			UTexture* Texture = nullptr;
 

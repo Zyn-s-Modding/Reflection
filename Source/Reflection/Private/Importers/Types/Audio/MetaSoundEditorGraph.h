@@ -13,6 +13,11 @@ struct FMetasoundFrontendDocument;
  * of everything that feeds it. Says how many nodes it placed. */
 int32 LayoutMetaSoundNodes(FMetasoundFrontendDocument& Document);
 
+/* MetaSoundImporter.cpp: brings a document's node classes, and each node's pins, to the versions
+ * this engine registers. Run on MetaSounds an import reaches as well as the one it imports, since
+ * an earlier import may have left them with pins this engine has no type for. */
+void RepairImportedMetaSoundDocument(FMetasoundFrontendDocument& Document);
+
 /* Sets a MetaSound up with the editor graph that one made in the editor has, and before it every
  * MetaSound it uses, the way the editor will walk them when it is opened.
  *

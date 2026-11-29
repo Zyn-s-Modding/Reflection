@@ -24,6 +24,7 @@
 #include "NiagaraEmitterFactoryNew.h"
 #include "NiagaraLightRendererProperties.h"
 #include "NiagaraGraph.h"
+#include "NiagaraNodeAssignment.h"
 #include "NiagaraNodeFunctionCall.h"
 #include "NiagaraRendererProperties.h"
 #include "NiagaraScriptSource.h"
@@ -50,6 +51,15 @@ namespace {
 	TArray<FString>* GInputIssues = nullptr;
 	TArray<FString>* GInputNotes = nullptr;
 	FString GModule;
+
+	/* The stack the module being converted was put on, so a value picked at random per particle
+	 * can say when it is picked again every frame instead of once */
+	ENiagaraScriptUsage GUsage = ENiagaraScriptUsage::ParticleSpawnScriptInterpolated;
+
+	/* What the emitter's spawn color is multiplied by for its light's diffuse scale (see
+	 * RestoreLightAttributes), and whether InitializeParticle applied it */
+	FVector4f GLightColorScale(1, 1, 1, 1);
+	bool bGLightColorScaleApplied = false;
 
 	bool Fail(const TCHAR* Input, const FString& Why) {
 		if (GInputIssues != nullptr) GInputIssues->AddUnique(FString::Printf(TEXT("%s.%s (%s)"), *GModule, Input, *Why));
@@ -324,8 +334,43 @@ namespace {
 		return true;
 	}
 
-	bool SetRange(UNiagaraNodeFunctionCall& Node, const UNiagaraScriptVariable& Input, const FVector4f& Min, const FVector4f& Max) {
+	/* A random value per particle from Min to Max. bUniform is 6.0's UniformRange on a vector: one
+	 * random number for every channel, so the value stays on the line from Min to Max (a sprite
+	 * picked from 125 x 125 to 350 x 350 stays square). 5.4's ranged vectors pick each channel on
+	 * its own, so a uniform one is a lerp from Min to Max by a single random alpha instead. */
+	bool SetRange(UNiagaraNodeFunctionCall& Node, const UNiagaraScriptVariable& Input, const FVector4f& Min, const FVector4f& Max, bool bUniform = false) {
 		const FNiagaraTypeDefinition& Type = Input.Variable.GetType();
+		const bool bVector = Type == FNiagaraTypeDefinition::GetVec2Def() || Type == FNiagaraTypeDefinition::GetVec3Def()
+			|| Type == FNiagaraTypeDefinition::GetVec4Def() || Type == FNiagaraTypeDefinition::GetColorDef();
+		if (bUniform && bVector) {
+			const TCHAR* LerpPath = nullptr;
+			const TCHAR* From = TEXT("A");
+			const TCHAR* To = TEXT("B");
+			const TCHAR* Alpha = TEXT("Alpha");
+			if (Type == FNiagaraTypeDefinition::GetVec2Def()) LerpPath = TEXT("DynamicInputs/Lerp/Lerp_Vector2");
+			else if (Type == FNiagaraTypeDefinition::GetVec3Def()) LerpPath = TEXT("DynamicInputs/Lerp/Lerp_Vector");
+			else if (Type == FNiagaraTypeDefinition::GetColorDef()) {
+				LerpPath = TEXT("DynamicInputs/LinearColor/LerpLinearColors");
+				From = TEXT("StartColor");
+				To = TEXT("EndColor");
+				Alpha = TEXT("LerpFactor");
+			}
+			UNiagaraScript* Lerp = LerpPath != nullptr ? LoadNiagaraScript(LerpPath) : nullptr;
+			UNiagaraScript* Random = LoadNiagaraScript(TEXT("DynamicInputs/UniformRange/V2/RandomRangeFloat"));
+			if (Lerp != nullptr && Random != nullptr) {
+				UNiagaraNodeFunctionCall* Between = nullptr;
+				FNiagaraStackGraphUtilities::SetDynamicInputForFunctionInput(OverrideInput(Node, Input), Lerp, Between);
+				const UNiagaraScriptVariable* AlphaInput = FindInput(Between, Alpha);
+				if (AlphaInput != nullptr) {
+					UNiagaraNodeFunctionCall* Picked = nullptr;
+					FNiagaraStackGraphUtilities::SetDynamicInputForFunctionInput(OverrideInput(*Between, *AlphaInput), Random, Picked);
+					return SetLiteral(Between, From, Min) && SetLiteral(Between, To, Max)
+						&& SetLiteral(Picked, TEXT("Minimum"), FVector4f(0, 0, 0, 0)) && SetLiteral(Picked, TEXT("Maximum"), FVector4f(1, 1, 1, 1));
+				}
+			}
+			Note(*Input.Variable.GetName().ToString(), TEXT("uniform range picked per channel: 5.4 has no lerp of this type"));
+		}
+
 		const TCHAR* Path = nullptr;
 		if (Type == FNiagaraTypeDefinition::GetFloatDef()) Path = TEXT("DynamicInputs/UniformRange/V2/RandomRangeFloat");
 		else if (Type == FNiagaraTypeDefinition::GetIntDef()) Path = TEXT("DynamicInputs/UniformRange/V2/RandomRangeInt");
@@ -357,12 +402,19 @@ namespace {
 		return true;
 	}
 
-	bool SetCurve(UNiagaraNodeFunctionCall& Node, const UNiagaraScriptVariable& Input, const TArray<TSharedPtr<FJsonValue>>& Values, const FJsonObject* TimeRange) {
+	/* The samples as a curve the input reads by the particle's age.
+	 *
+	 * 6.0's Array mode is the same list read another way: by a random number per particle rather
+	 * than the age (LookupValueMode Random, 255), and without blending between neighbours where its
+	 * InterpolationMode is None. bRandom reads the curve at a random point from 0 to 1, and bStep
+	 * holds each value over its own share of that span, so N values are each picked 1 in N times. */
+	bool SetCurve(UNiagaraNodeFunctionCall& Node, const UNiagaraScriptVariable& Input, const TArray<TSharedPtr<FJsonValue>>& Values, const FJsonObject* TimeRange,
+		const FVector4f& Scale = FVector4f(1, 1, 1, 1), bool bStep = false, bool bRandom = false) {
 		TArray<FVector4f> Samples;
 		for (const TSharedPtr<FJsonValue>& Value : Values) {
 			FVector4f Sample;
 			if (!Value.IsValid() || !ReadSample(*Value, Sample)) return false;
-			Samples.Add(Sample);
+			Samples.Add(Sample * Scale);
 		}
 
 		const FNiagaraTypeDefinition& Type = Input.Variable.GetType();
@@ -416,24 +468,49 @@ namespace {
 			FRichCurve* Data = Property->ContainerPtrToValuePtr<FRichCurve>(Curve);
 			Data->Reset();
 			for (int32 Index = 0; Index < Samples.Num(); ++Index) {
-				const float Alpha = float(Index) / float(Samples.Num() - 1);
-				Data->AddKey(FMath::Lerp(First, Last, Alpha), Samples[Index][Channel]);
+				const float Alpha = bStep ? float(Index) / float(Samples.Num()) : float(Index) / float(Samples.Num() - 1);
+				const FKeyHandle Key = Data->AddKey(FMath::Lerp(First, Last, Alpha), Samples[Index][Channel]);
+				if (bStep) Data->SetKeyInterpMode(Key, RCIM_Constant);
 			}
 		}
 		Curve->UpdateLUT();
 		if (const UNiagaraScriptVariable* Index = FindInput(CurveNode, bDirectColor ? TEXT("Curve Index") : TEXT("CurveIndex"))) {
-			SetLink(*CurveNode, *Index, FName(TEXT("Particles.NormalizedAge")));
+			if (!bRandom) {
+				SetLink(*CurveNode, *Index, FName(TEXT("Particles.NormalizedAge")));
+			} else if (!SetRange(*CurveNode, *Index, FVector4f(0, 0, 0, 0), FVector4f(1, 1, 1, 1))) {
+				return false;
+			} else if (GUsage == ENiagaraScriptUsage::ParticleUpdateScript) {
+				Note(*Input.Variable.GetName().ToString(), TEXT("a value picked at random per particle, picked again every frame on 5.4's update stack"));
+			}
+		} else if (bRandom) {
+			return false;
 		}
 		return true;
 	}
 
+	/* Scale multiplies whatever value the distribution comes to, channel by channel: a 6.0 module's
+	 * curve range (ScaleCurveRange), which scales the curve's output rather than being an input of
+	 * its own on the 5.4 module.
+	 *
+	 * Unit is one of the 6.0 field's units in the 5.4 input's, for a field the two modules measure
+	 * differently (an angle in degrees against one in turns). It converts every value written,
+	 * class defaults too, but unlike Scale it stands in for no value of its own: a field the export
+	 * leaves out still leaves the 5.4 module's default alone. */
 	bool SetDistribution(UNiagaraNodeFunctionCall* Node, const TCHAR* InputName, const FJsonObject* Distribution,
-		const FDefault& Default = FDefault(), bool bDefaultToCurve = false) {
+		const FDefault& Default = FDefault(), bool bDefaultToCurve = false, const FVector4f& Scale = FVector4f(1, 1, 1, 1),
+		const FVector4f& Unit = FVector4f(1, 1, 1, 1)) {
 		if (Node == nullptr) return false;
+		const bool bScaled = Scale != FVector4f(1, 1, 1, 1);
+		const FVector4f Factor = Scale * Unit;
 		if (Distribution == nullptr) {
+			/* Only the scale modules pass a scale, and their distribution's class default is one */
+			if (bScaled) {
+				if (Default.bSet) UsedDefault(Default, TEXT("left out of the export"));
+				return SetLiteral(Node, InputName, (Default.bSet ? Default.Value : FVector4f(1, 1, 1, 1)) * Factor);
+			}
 			if (!(Default.bSet && Default.bApplyWhenOmitted)) return true;
 			UsedDefault(Default, TEXT("left out of the export"));
-			return SetLiteral(Node, InputName, Default.Value);
+			return SetLiteral(Node, InputName, Default.Value * Unit);
 		}
 
 		FString Mode;
@@ -452,26 +529,57 @@ namespace {
 		 * it was last bound to after it is switched back to a constant or a range, and following
 		 * it then wires the input to a parameter the value no longer comes from. */
 		const bool bLink = Mode == TEXT("Binding") && !Binding.IsEmpty() && Binding != TEXT("None");
-		if (Mode == TEXT("Binding") && !bLink) return Fail(InputName, TEXT("bound to no parameter"));
+		/* Bound to nothing reads nothing, which leaves the distribution its class default: the
+		 * light emitters of NS_Emote_SummitReedMolt and NS_Emotes_StoneFly_Shapes start white this
+		 * way, and are tinted by what scales the color after */
+		if (Mode == TEXT("Binding") && !bLink) {
+			if (!Default.bSet) return Fail(InputName, TEXT("bound to no parameter, and the class default isn't known"));
+			UsedDefault(Default, TEXT("bound to no parameter"));
+			return SetLiteral(Node, InputName, Default.Value * Factor);
+		}
 
 		if (!bLink && !MinValue.IsValid() && !MaxValue.IsValid() && (Values == nullptr || Values->IsEmpty())) {
 			/* Nothing written means the class default, as a constant whatever the mode */
-			if (Default.bSet && (Default.bApplyWhenOmitted || !Mode.IsEmpty())) {
+			if (Default.bSet && (Default.bApplyWhenOmitted || !Mode.IsEmpty() || bScaled)) {
 				UsedDefault(Default, TEXT("no value written"));
-				return SetLiteral(Node, InputName, Default.Value);
+				return SetLiteral(Node, InputName, Default.Value * Factor);
 			}
+			if (bScaled) return SetLiteral(Node, InputName, Factor);
 			return Mode.IsEmpty() || Fail(InputName, TEXT("class default not known"));
 		}
 
 		const UNiagaraScriptVariable* Input = FindInput(Node, InputName);
 		if (Input == nullptr) return Fail(InputName, TEXT("no such input on the 5.4 module"));
 		if (bLink) {
+			if (bScaled) Note(InputName, TEXT("bound to a parameter, which is read as it is: the scale on it isn't applied"));
+			if (Unit != FVector4f(1, 1, 1, 1)) Note(InputName, TEXT("bound to a parameter, which is read as it is: not converted to the 5.4 input's units"));
 			return SetBinding(*Node, *Input, InputName, FName(*Binding), BoundType(BindingField));
 		}
 
 		const bool bCurve = Mode.EndsWith(TEXT("Curve")) || Mode == TEXT("ColorGradient") || (Mode.IsEmpty() && bDefaultToCurve);
 		if (bCurve && Values != nullptr && Values->Num() > 1) {
-			return SetCurve(*Node, *Input, *Values, ObjectField(*Distribution, TEXT("ValuesTimeRange"))) || Fail(InputName, TEXT("curve of this type"));
+			return SetCurve(*Node, *Input, *Values, ObjectField(*Distribution, TEXT("ValuesTimeRange")), Factor) || Fail(InputName, TEXT("curve of this type"));
+		}
+
+		/* A list of values, read by the particle's age or a random number per particle, blended
+		 * between neighbours or not. Its ValuesTimeRange isn't a span of the age, so it isn't used.
+		 * Each of these is written only where it isn't the class default: interpolation Linear (0)
+		 * and lookup by age (0) unless it says None (1) or Random (255), in the 43.11 mappings. */
+		if (Mode == TEXT("Array") && Values != nullptr && Values->Num() > 1) {
+			const auto Says = [Distribution](const TCHAR* Field, int64 Number, const TCHAR* Name) {
+				const TSharedPtr<FJsonValue> Value = Distribution->TryGetField(Field);
+				bool bFlag = false;
+				double Read = 0;
+				FString Text;
+				if (!Value.IsValid()) return false;
+				/* By the value's own type: a JSON number answers TryGetBool too (255 as true) */
+				if (Value->Type == EJson::Boolean && Value->TryGetBool(bFlag)) return int64(bFlag) == Number;
+				if (Value->Type == EJson::Number && Value->TryGetNumber(Read)) return int64(Read) == Number;
+				return Value->TryGetString(Text) && LeafEnum(Text) == Name;
+			};
+			const bool bStep = Says(TEXT("InterpolationMode"), 1, TEXT("None"));
+			const bool bRandom = Says(TEXT("LookupValueMode"), 255, TEXT("Random"));
+			return SetCurve(*Node, *Input, *Values, nullptr, Factor, bStep, bRandom) || Fail(InputName, TEXT("array of this type"));
 		}
 
 		FVector4f Min, Max;
@@ -494,12 +602,53 @@ namespace {
 				Note(InputName, TEXT("one end of the range is the class default, not known here; used the other end"));
 			}
 		}
+		Min *= Factor;
+		Max *= Factor;
 
 		if (Min == Max || Mode.EndsWith(TEXT("Constant"))) return SetLiteral(*Node, *Input, Min) || Fail(InputName, TEXT("value of this type"));
-		return SetRange(*Node, *Input, Min, Max) || Fail(InputName, TEXT("range of this type"));
+		return SetRange(*Node, *Input, Min, Max, Mode == TEXT("UniformRange")) || Fail(InputName, TEXT("range of this type"));
+	}
+
+	/* A 6.0 scale module's ScaleCurveRange, what its curve's output is multiplied by per channel
+	 * (ScaleMeshSize's a Vector 3, ScaleSpriteSize's a Vector 2), or one where it says nothing.
+	 *
+	 * It is a parameter binding with a value of its own, written as that value's bytes
+	 * (DefaultValue: [205, 204, 204, 61, ...] is 0.1 for X). Curves are usually drawn from 0 to 1 and
+	 * stretched by it: NS_Emote_PeonyPizza_UpCycle's glitch boxes have (0.1, 0.1, 0.2) and came
+	 * out five to ten times their size without it, and NS_Emote_PeonyPizza_Face's end flare has
+	 * (10, 10) and stayed a tenth of its width. */
+	FVector4f CurveRangeOf(const FJsonObject& Module) {
+		FVector4f Range(1, 1, 1, 1);
+		const FJsonObject* Binding = ObjectField(Module, TEXT("ScaleCurveRange"));
+		if (Binding == nullptr) return Range;
+
+		const FJsonObject* Resolved = ObjectField(*Binding, TEXT("ResolvedParameter"));
+		FString Bound;
+		if (Resolved != nullptr && Resolved->TryGetStringField(TEXT("Name"), Bound) && !Bound.IsEmpty() && Bound != TEXT("None")) {
+			Note(TEXT("ScaleCurveRange"), FString::Printf(TEXT("bound to %s, which isn't followed; its own value is used"), *Bound));
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* Bytes = nullptr;
+		if (!Binding->TryGetArrayField(TEXT("DefaultValue"), Bytes) || Bytes->IsEmpty() || Bytes->Num() % 4 != 0) return Range;
+		TArray<uint8> Raw;
+		for (const TSharedPtr<FJsonValue>& Byte : *Bytes) {
+			double Number = 0;
+			if (!Byte.IsValid() || !Byte->TryGetNumber(Number) || Number < 0 || Number > 255) return Range;
+			Raw.Add(uint8(Number));
+		}
+
+		FVector4f Read = Range;
+		for (int32 Index = 0; Index < FMath::Min(4, Raw.Num() / 4); ++Index) {
+			float Value = 0;
+			FMemory::Memcpy(&Value, Raw.GetData() + Index * 4, sizeof(float));
+			if (!FMath::IsFinite(Value)) return Range;
+			Read[Index] = Value;
+		}
+		return Read;
 	}
 
 	UNiagaraNodeFunctionCall* AddModule(UNiagaraGraph& Graph, ENiagaraScriptUsage Usage, const TCHAR* RelativePath) {
+		GUsage = Usage;
 		UNiagaraNodeOutput* Output = Graph.FindEquivalentOutputNode(Usage);
 		UNiagaraScript* Script = LoadNiagaraScript(RelativePath);
 		return Output != nullptr && Script != nullptr
@@ -550,20 +699,30 @@ namespace {
 			 * same (each has a NiagaraLightRendererProperties_0), and put under one outer they are
 			 * one object: three light emitters' exports all came back as the same renderer, moved
 			 * from one new emitter to the next, so all three ended up sharing the last one's light,
-			 * radius and exponent included. A renderer another emitter already took is made again
-			 * here from this export's own properties. */
+			 * radius and exponent included.
+			 *
+			 * Such an object can't be handed to any one of them, not even with that export's own
+			 * properties read onto it again. A cooked export writes only what differs from the class
+			 * default, so whatever one of the others set and this one left at the default stays as
+			 * the other's. NS_Emote_PeonyPizza_Face's face mesh kept its ring's override material,
+			 * camera facing and material parameters this way, and drew as the ring's glow rather
+			 * than the face. So a shared one is taken out of the system, where it would otherwise be
+			 * saved as an orphan, and each export gets a renderer of its own, made from the class
+			 * default and its own properties. So does one another emitter already took. */
 			auto* Renderer = Cast<UNiagaraRendererProperties>(Export->Object);
-			const bool bMoved = Renderer != nullptr && Renderer->GetClass() == Class && Renderer->GetOuter() == Emitter.GetOuter()
-				&& Renderer->Rename(nullptr, &Emitter, REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
-			/* The one object several exports came back as holds whichever of them was read last, so
-			 * the one moved is given this export's own properties again */
-			if (bMoved && Export->JsonObject->HasTypedField<EJson::Object>(TEXT("Properties"))) {
-				int32 Sharing = 0;
+			int32 Sharing = 0;
+			if (Renderer != nullptr) {
 				for (const FUObjectExport* Other : Exports.Exports) {
 					if (Other != nullptr && Other->Object == Renderer) Sharing++;
 				}
-				if (Sharing > 1) Serializer.DeserializeObjectProperties(Export->GetProperties(), Renderer);
 			}
+			const bool bUnderSystem = Renderer != nullptr && Renderer->GetClass() == Class && Renderer->GetOuter() == Emitter.GetOuter();
+			if (bUnderSystem && Sharing > 1) {
+				Renderer->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
+				Renderer->ClearFlags(RF_Public | RF_Standalone);
+			}
+			const bool bMoved = bUnderSystem && Sharing <= 1
+				&& Renderer->Rename(nullptr, &Emitter, REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
 			if (!bMoved) {
 				Renderer = NewObject<UNiagaraRendererProperties>(&Emitter, Class, MakeUniqueObjectName(&Emitter, Class, Export->GetName()), RF_Transactional);
 				Export->Object = Renderer;
@@ -683,20 +842,79 @@ namespace {
 		return true;
 	}
 
+	/* Whether a distribution is read through the particle's life (a curve, an array looked up by
+	 * age, a parameter that can change) rather than picked once when the particle spawns */
+	bool ChangesOverLife(const FJsonObject* Distribution) {
+		if (Distribution == nullptr) return false;
+		FString Mode;
+		Distribution->TryGetStringField(TEXT("Mode"), Mode);
+		Mode = LeafEnum(Mode);
+		if (Mode == TEXT("Binding") || Mode.EndsWith(TEXT("Curve")) || Mode == TEXT("ColorGradient")) return true;
+		if (Mode != TEXT("Array")) return false;
+		double Lookup = 0;
+		FString Named;
+		return !(Distribution->TryGetNumberField(TEXT("LookupValueMode"), Lookup) && int64(Lookup) == 255)
+			&& !(Distribution->TryGetStringField(TEXT("LookupValueMode"), Named) && LeafEnum(Named) == TEXT("Random"));
+	}
+
+	bool IsBoundToParameter(const FJsonObject* Distribution) {
+		FString Mode, Name;
+		const FJsonObject* Binding = Distribution != nullptr ? ObjectField(*Distribution, TEXT("ParameterBinding")) : nullptr;
+		return Distribution != nullptr && Distribution->TryGetStringField(TEXT("Mode"), Mode) && LeafEnum(Mode) == TEXT("Binding")
+			&& Binding != nullptr && Binding->TryGetStringField(TEXT("Name"), Name) && !Name.IsEmpty() && Name != TEXT("None");
+	}
+
+	/* A particle attribute a 6.0 module writes and 5.4 has no module for, but whose renderer reads
+	 * it all the same (Particles.LightRadius, Particles.DecalSize), written by a Set Parameters
+	 * node the way an artist would. On the spawn stack, after everything else there, and on the
+	 * update stack too where the value changes through the particle's life. Where the export says
+	 * nothing and the class default isn't known, nothing is written and the renderer's own default
+	 * stands. */
+	bool WriteAttribute(UNiagaraGraph& Graph, const FNiagaraVariable& Attribute, const FJsonObject* Distribution, const FDefault& Default) {
+		const bool bWritten = HasDistributionValue(Distribution);
+		if (!bWritten && !Default.bSet) return true;
+
+		const FString Name = Attribute.GetName().ToString();
+		const bool bEveryFrame = ChangesOverLife(Distribution);
+		bool bComplete = true;
+		for (const ENiagaraScriptUsage Usage : {ENiagaraScriptUsage::ParticleSpawnScriptInterpolated, ENiagaraScriptUsage::ParticleUpdateScript}) {
+			if (Usage == ENiagaraScriptUsage::ParticleUpdateScript && !bEveryFrame) break;
+			UNiagaraNodeOutput* Output = Graph.FindEquivalentOutputNode(Usage);
+			if (Output == nullptr) return Fail(*Name, TEXT("no stack to write it on"));
+			GUsage = Usage;
+			UNiagaraNodeAssignment* Node = FNiagaraStackGraphUtilities::AddParameterModuleToStack(
+				{FNiagaraVariable(Attribute.GetType(), Attribute.GetName())}, *Output, INDEX_NONE, {FString()});
+			if (Node == nullptr) return Fail(*Name, TEXT("no Set Parameters node could be added to write it"));
+			if (bWritten) {
+				bComplete &= SetDistribution(Node, *Name, Distribution, Default);
+			} else {
+				UsedDefault(Default, TEXT("left out of the export"));
+				bComplete &= SetLiteral(Node, *Name, Default.Value);
+			}
+		}
+		return bComplete;
+	}
+
 	/* 6.0's stateless LightAttributes, onto 5.4's light renderer.
 	 *
 	 * In 6.0 the module writes per-light values the light renderer reads: radius, falloff exponent,
 	 * diffuse scale, specular scale and volumetric scattering, each only where its bApply flag is
-	 * on. 5.4's light renderer (CPU simple lights) has a constant for two of them. The radius a
-	 * light gets with no Particles.LightRadius written is 100 times RadiusScale, and the exponent
-	 * with no Particles.LightExponent written is DefaultExponent. So a constant radius or exponent
-	 * goes onto every light renderer the emitter has, as RadiusScale (value / 100) and
-	 * DefaultExponent. 5.4's simple lights have no diffuse or specular scale at all, and volumetric
-	 * scattering only as a particle attribute, so those are reported when they differ from 1.
+	 * on. 5.4's light renderer (CPU simple lights, NiagaraRendererLights.cpp) reads the radius,
+	 * exponent and volumetric scattering from particle attributes where they are written, and
+	 * otherwise has a constant for the first two: 100 times RadiusScale, and DefaultExponent. So a
+	 * constant radius or exponent goes onto every light renderer the emitter has, as RadiusScale
+	 * (value / 100) and DefaultExponent, and anything that varies (a range, a curve, a parameter
+	 * binding) is written to the attribute instead, with RadiusScale left at one.
+	 *
+	 * 5.4's simple lights have one color for diffuse and specular (FSimpleLightEntry, and
+	 * GetSimpleDynamicLighting shades both with it). A diffuse scale is carried by that color,
+	 * multiplied into the spawn color where the emitter draws nothing else (see ConvertEmitter),
+	 * which lights the character as 6.0 does and makes specular that much brighter too. That is
+	 * said in the import. A specular scale of its own can't be carried.
 	 *
 	 * An omitted distribution is the 6.0 class default, which for these is the engine's own light
 	 * default: radius 100, everything else 1. */
-	bool RestoreLightAttributes(UNiagaraEmitter& Emitter, const FJsonObject& Json) {
+	bool RestoreLightAttributes(UNiagaraEmitter& Emitter, UNiagaraGraph& Graph, const FJsonObject& Json) {
 		TArray<UNiagaraLightRendererProperties*> Lights;
 		for (UNiagaraRendererProperties* Renderer : Emitter.GetLatestEmitterData()->GetRenderers()) {
 			if (UNiagaraLightRendererProperties* Light = Cast<UNiagaraLightRendererProperties>(Renderer)) Lights.Add(Light);
@@ -710,43 +928,93 @@ namespace {
 			Json.TryGetBoolField(Flag, bApply);
 			return bApply;
 		};
+		const auto DefaultValue = [](const TCHAR* Field, float Otherwise) {
+			const FDefault Default = DefaultFor(Field);
+			return Default.bSet ? Default.Value.X : Otherwise;
+		};
 
 		if (Applies(TEXT("bApplyRadius"))) {
+			const FJsonObject* Distribution = ObjectField(Json, TEXT("Radius"));
 			float Radius = 0;
-			if (!ConstantOf(ObjectField(Json, TEXT("Radius")), DefaultFor(TEXT("Radius")).bSet ? DefaultFor(TEXT("Radius")).Value.X : DefaultRadius, Radius)) {
-				bComplete = Fail(TEXT("Radius"), TEXT("range, curve or binding: 5.4's light renderer takes one radius"));
+			if (!ConstantOf(Distribution, DefaultValue(TEXT("Radius"), DefaultRadius), Radius)) {
+				for (UNiagaraLightRendererProperties* Light : Lights) Light->RadiusScale = 1.0f;
+				bComplete &= WriteAttribute(Graph, SYS_PARAM_PARTICLES_LIGHT_RADIUS, Distribution, DefaultFor(TEXT("Radius")));
 			} else if (DefaultRadius > 0) {
 				for (UNiagaraLightRendererProperties* Light : Lights) Light->RadiusScale = Radius / DefaultRadius;
-				if (!Json.HasField(TEXT("Radius")) || !HasDistributionValue(ObjectField(Json, TEXT("Radius")))) {
-					UsedDefault(DefaultFor(TEXT("Radius")), TEXT("left out of the export"));
-				}
+				if (!HasDistributionValue(Distribution)) UsedDefault(DefaultFor(TEXT("Radius")), TEXT("left out of the export"));
 			}
 		}
 
 		if (Applies(TEXT("bApplyFalloffExponent"))) {
+			const FJsonObject* Distribution = ObjectField(Json, TEXT("FalloffExponent"));
 			float Exponent = 0;
-			if (!ConstantOf(ObjectField(Json, TEXT("FalloffExponent")), DefaultFor(TEXT("FalloffExponent")).bSet ? DefaultFor(TEXT("FalloffExponent")).Value.X : 1.0f, Exponent)) {
-				bComplete = Fail(TEXT("FalloffExponent"), TEXT("range, curve or binding: 5.4's light renderer takes one exponent"));
+			if (!ConstantOf(Distribution, DefaultValue(TEXT("FalloffExponent"), 1.0f), Exponent)) {
+				bComplete &= WriteAttribute(Graph, SYS_PARAM_PARTICLES_LIGHT_EXPONENT, Distribution, DefaultFor(TEXT("FalloffExponent")));
 			} else {
-				for (UNiagaraLightRendererProperties* Light : Lights) {
-					Light->DefaultExponent = Exponent;
-					if (Light->bUseInverseSquaredFalloff) Note(TEXT("FalloffExponent"), TEXT("set, but unused with inverse squared falloff, as in 6.0"));
-				}
+				for (UNiagaraLightRendererProperties* Light : Lights) Light->DefaultExponent = Exponent;
+			}
+			for (UNiagaraLightRendererProperties* Light : Lights) {
+				if (Light->bUseInverseSquaredFalloff) Note(TEXT("FalloffExponent"), TEXT("set, but unused with inverse squared falloff, as in 6.0"));
 			}
 		}
 
-		for (const TCHAR* Field : {TEXT("DiffuseScale"), TEXT("SpecularScale"), TEXT("VolumetricScattering")}) {
-			if (!Applies(FString(TEXT("bApply")) + Field)) continue;
-			float Value = 1;
-			const bool bConstant = ConstantOf(ObjectField(Json, Field), DefaultFor(Field).bSet ? DefaultFor(Field).Value.X : 1.0f, Value);
-			if (bConstant && FMath::IsNearlyEqual(Value, 1.0f)) continue;
-			const FString Shown = bConstant ? FString::SanitizeFloat(Value) : FString(TEXT("not a constant"));
-			const FString Why = FString(Field) == TEXT("VolumetricScattering")
-				? FString::Printf(TEXT("%s; 5.4's light renderer reads it only from a particle attribute, which isn't written"), *Shown)
-				: FString::Printf(TEXT("%s; 5.4's simple lights have no %s"), *Shown, FString(Field) == TEXT("DiffuseScale") ? TEXT("diffuse scale") : TEXT("specular scale"));
-			bComplete = Fail(Field, Why);
+		if (Applies(TEXT("bApplyVolumetricScattering"))) {
+			const FJsonObject* Distribution = ObjectField(Json, TEXT("VolumetricScattering"));
+			float Scattering = 1;
+			const bool bConstant = ConstantOf(Distribution, DefaultValue(TEXT("VolumetricScattering"), 1.0f), Scattering);
+			if (!bConstant || !FMath::IsNearlyEqual(Scattering, 1.0f)) {
+				bComplete &= WriteAttribute(Graph, SYS_PARAM_PARTICLES_LIGHT_VOLUMETRIC_SCATTERING, Distribution, DefaultFor(TEXT("VolumetricScattering")));
+			}
 		}
 
+		float Diffuse = 1;
+		float Specular = 1;
+		const bool bDiffuse = Applies(TEXT("bApplyDiffuseScale"));
+		const bool bSpecular = Applies(TEXT("bApplySpecularScale"));
+		const bool bDiffuseConstant = !bDiffuse || ConstantOf(ObjectField(Json, TEXT("DiffuseScale")), DefaultValue(TEXT("DiffuseScale"), 1.0f), Diffuse);
+		const bool bSpecularConstant = !bSpecular || ConstantOf(ObjectField(Json, TEXT("SpecularScale")), DefaultValue(TEXT("SpecularScale"), 1.0f), Specular);
+		if (!bDiffuseConstant) {
+			bComplete = Fail(TEXT("DiffuseScale"), TEXT("not a constant; 5.4's simple lights have one color for diffuse and specular, which carries only a constant scale"));
+		} else if (!FMath::IsNearlyEqual(Diffuse, 1.0f)) {
+			if (bGLightColorScaleApplied) {
+				Note(TEXT("DiffuseScale"), FString::Printf(TEXT("%s, carried by the light's color, which 5.4 also shades specular with: specular is %s times 6.0's"),
+					*FString::SanitizeFloat(Diffuse), *FString::SanitizeFloat(Specular != 0 ? Diffuse / Specular : Diffuse)));
+			} else {
+				bComplete = Fail(TEXT("DiffuseScale"), FString::Printf(TEXT("%s; the particle color it would be carried by is drawn by the emitter's other renderers too"),
+					*FString::SanitizeFloat(Diffuse)));
+			}
+		}
+		if (!bSpecularConstant) {
+			bComplete = Fail(TEXT("SpecularScale"), TEXT("not a constant; 5.4's simple lights have no specular scale"));
+		} else if (!FMath::IsNearlyEqual(Specular, 1.0f) && FMath::IsNearlyEqual(Diffuse, 1.0f)) {
+			bComplete = Fail(TEXT("SpecularScale"), FString::Printf(TEXT("%s; 5.4's simple lights have no specular scale"), *FString::SanitizeFloat(Specular)));
+		}
+
+		return bComplete;
+	}
+
+	/* 6.0's stateless DecalAttributes, onto the particle attributes 5.4's decal renderer reads
+	 * (UNiagaraDecalRendererProperties: Particles.DecalSize, the decal's full extent, and
+	 * Particles.DecalFade). Left unwritten they are the renderer's defaults, 50 units and 1, so
+	 * NS_Emotes_StoneFly_Shapes' glows came out a fifth of their 200 to 400 units. */
+	bool RestoreDecalAttributes(UNiagaraGraph& Graph, const FJsonObject& Json) {
+		const auto Applies = [&Json](const TCHAR* Flag) {
+			bool bApply = false;
+			Json.TryGetBoolField(Flag, bApply);
+			return bApply;
+		};
+
+		bool bComplete = true;
+		if (Applies(TEXT("bApplySize"))) {
+			bComplete &= WriteAttribute(Graph, FNiagaraVariable(FNiagaraTypeDefinition::GetVec3Def(), TEXT("Particles.DecalSize")), ObjectField(Json, TEXT("Size")), DefaultFor(TEXT("Size")));
+		}
+		if (Applies(TEXT("bApplyFade"))) {
+			bComplete &= WriteAttribute(Graph, FNiagaraVariable(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Particles.DecalFade")), ObjectField(Json, TEXT("Fade")), DefaultFor(TEXT("Fade")));
+		}
+		/* No export carries one, so what its distribution holds (Euler angles or a direction) isn't known */
+		if (Applies(TEXT("bApplyOrientation")) && HasDistributionValue(ObjectField(Json, TEXT("Orientation")))) {
+			bComplete = Fail(TEXT("Orientation"), TEXT("no export in the corpus sets it, so its form isn't known"));
+		}
 		return bComplete;
 	}
 
@@ -774,10 +1042,16 @@ namespace {
 		};
 		for (const FInitializationInput& Input : Inputs) {
 			const FJsonObject* Distribution = ObjectField(Properties, Input.Field);
-			if (!HasDistributionValue(Distribution)) continue;
+			/* A light's diffuse scale rides on the color, set even where the export leaves the
+			 * color at its class default */
+			const bool bLightColor = FCString::Strcmp(Input.Field, TEXT("ColorDistribution")) == 0 && GLightColorScale != FVector4f(1, 1, 1, 1);
+			if (!HasDistributionValue(Distribution) && !bLightColor) continue;
 
 			bComplete &= SetNamedSwitch(Node, Input.Switch, Input.Choice);
-			bComplete &= SetDistribution(Node, Input.Input, Distribution, DefaultFor(Input.Field));
+			const bool bSet = SetDistribution(Node, Input.Input, Distribution, DefaultFor(Input.Field), false,
+				bLightColor ? GLightColorScale : FVector4f(1, 1, 1, 1));
+			bComplete &= bSet;
+			if (bLightColor && bSet && !IsBoundToParameter(Distribution)) bGLightColorScaleApplied = true;
 		}
 
 		const FJsonObject* Position = ObjectField(Properties, TEXT("InitialPositionDistribution"));
@@ -1048,6 +1322,8 @@ namespace {
 		if (Type == TEXT("InitializeParticle")) return RestoreInitializeParticle(Graph, Json);
 		if (Type == TEXT("DynamicMaterialParameters")) return RestoreMaterialParameters(Graph, Json);
 
+		if (Type == TEXT("DecalAttributes")) return RestoreDecalAttributes(Graph, Json);
+
 		if (Type == TEXT("InitialMeshOrientation")) {
 			UNiagaraNodeFunctionCall* Node = AddModule(Graph, EUsage::ParticleSpawnScriptInterpolated, TEXT("Modules/Spawn/Orientation/V3/InitialMeshOrientation"));
 			if (Node == nullptr) return false;
@@ -1057,7 +1333,18 @@ namespace {
 			bool bComplete = SetNamedSwitch(Node, TEXT("Mesh Orientation Mode"), bAxis ? TEXT("Orient to Vector") : TEXT("System"));
 			bComplete &= SetDistribution(Node, TEXT("Mesh Axis To Orient"), ObjectField(Json, TEXT("MeshAxisToOrient")), DefaultFor(TEXT("MeshAxisToOrient")));
 			bComplete &= SetDistribution(Node, TEXT("Orientation Vector"), ObjectField(Json, TEXT("OrientationVector")), DefaultFor(TEXT("OrientationVector")));
-			bComplete &= SetDistribution(Node, TEXT("Rotation"), ObjectField(Json, TEXT("Rotation")), DefaultFor(TEXT("Rotation")));
+			/* 6.0 always turns the mesh by its Rotation. 5.4's module reads its Rotation only with the
+			 * Use Rotation Vector switch on, which is off by default, and reads it in turns, where 1
+			 * is a full rotation, while 6.0's is in degrees (the corpus writes 12, 65, 90, 128, 267).
+			 * Without both, NS_Emote_PeonyPizza_Face's ring, pitched up by 90 to face forward, lay
+			 * flat and showed edge-on as a line. */
+			const FJsonObject* Rotation = ObjectField(Json, TEXT("Rotation"));
+			if (HasDistributionValue(Rotation)) {
+				const float DegreesToTurns = 1.0f / 360.0f;
+				bComplete &= SetSwitch(Node, TEXT("Use Rotation Vector"), FString(TEXT("true")));
+				bComplete &= SetDistribution(Node, TEXT("Rotation"), Rotation, DefaultFor(TEXT("Rotation")), false,
+					FVector4f(1, 1, 1, 1), FVector4f(DegreesToTurns, DegreesToTurns, DegreesToTurns, DegreesToTurns));
+			}
 			return bComplete;
 		}
 
@@ -1082,7 +1369,15 @@ namespace {
 			bComplete &= SetDistribution(Node, TEXT("Cylinder Height Midpoint"), ObjectField(Json, TEXT("CylinderHeightMidpoint")), DefaultFor(TEXT("CylinderHeightMidpoint")));
 			bComplete &= SetDistribution(Node, TEXT("Ring Radius"), ObjectField(Json, TEXT("RingRadius")), DefaultFor(TEXT("RingRadius")));
 			bComplete &= SetDistribution(Node, TEXT("Disc Coverage"), ObjectField(Json, TEXT("DiscCoverage")), DefaultFor(TEXT("DiscCoverage")));
-			for (const TCHAR* Unhandled : {TEXT("ShapeRotation"), TEXT("ShapeScale"), TEXT("TransformOffset"), TEXT("TransformOffsetScale"), TEXT("RingUDistribution"),
+			/* The shape stretched per axis after it is sampled, one by default in both engines. 5.4's
+			 * module does the same with Non Uniform Scale, applied while its Scale Mode is left at
+			 * Default. NS_Emote_PeonyPizza_UpCycle's glitch boxes spawn in a 50 x 50 x 70 box scaled
+			 * by (2.5, 1, 1.5), and without it came out of a box less than half as wide. */
+			if (HasDistributionValue(ObjectField(Json, TEXT("ShapeScale")))) {
+				bComplete &= SetNamedSwitch(Node, TEXT("Scale Mode"), TEXT("Default"));
+				bComplete &= SetDistribution(Node, TEXT("Non Uniform Scale"), ObjectField(Json, TEXT("ShapeScale")), DefaultFor(TEXT("ShapeScale")));
+			}
+			for (const TCHAR* Unhandled : {TEXT("ShapeRotation"), TEXT("TransformOffset"), TEXT("TransformOffsetScale"), TEXT("RingUDistribution"),
 				TEXT("BoxSurfaceThickness"), TEXT("PlaneEdgeThickness"), TEXT("CylinderSurfaceThickness")}) {
 				if (HasDistributionValue(ObjectField(Json, Unhandled))) Note(Unhandled, TEXT("not converted"));
 			}
@@ -1109,12 +1404,16 @@ namespace {
 		if (Type == TEXT("ScaleSpriteSize")) {
 			UNiagaraNodeFunctionCall* Node = AddModule(Graph, EUsage::ParticleUpdateScript, TEXT("Modules/Update/Size/ScaleSpriteSize"));
 			const bool bMode = SetNamedSwitch(Node, TEXT("Scale Sprite Size Mode"), TEXT("Non-Uniform"));
-			const bool bValue = SetDistribution(Node, TEXT("Scale Factor"), ObjectField(Json, TEXT("ScaleDistribution")), DefaultFor(TEXT("ScaleDistribution")));
+			const bool bValue = SetDistribution(Node, TEXT("Scale Factor"), ObjectField(Json, TEXT("ScaleDistribution")), DefaultFor(TEXT("ScaleDistribution")),
+				false, CurveRangeOf(Json));
 			return bMode && bValue;
 		}
 
-		if (Type == TEXT("ScaleMeshSize")) return ApplyModule(Graph, EUsage::ParticleUpdateScript, TEXT("Modules/Update/Size/ScaleMeshSize"),
-			Json, {{TEXT("ScaleDistribution"), TEXT("Scale Factor")}});
+		if (Type == TEXT("ScaleMeshSize")) {
+			UNiagaraNodeFunctionCall* Node = AddModule(Graph, EUsage::ParticleUpdateScript, TEXT("Modules/Update/Size/ScaleMeshSize"));
+			return SetDistribution(Node, TEXT("Scale Factor"), ObjectField(Json, TEXT("ScaleDistribution")), DefaultFor(TEXT("ScaleDistribution")),
+				false, CurveRangeOf(Json));
+		}
 		if (Type == TEXT("AddVelocity")) return RestoreAddVelocity(Graph, Json);
 		if (Type == TEXT("Drag")) return ApplyModule(Graph, EUsage::ParticleUpdateScript, TEXT("Modules/Update/Forces/Drag"),
 			Json, {{TEXT("DragDistribution"), TEXT("Drag")}});
@@ -1206,6 +1505,14 @@ namespace {
 	void ConvertEmitter(UNiagaraEmitter& Emitter, const FJsonObject& Properties, FUObjectExportContainer& Exports,
 		UObjectSerializer& Serializer, TSet<FString>& Unmapped) {
 		FVersionedNiagaraEmitterData* Data = Emitter.GetLatestEmitterData();
+		/* A stateless emitter keeps nothing per particle, so every particle is worked out from its
+		 * age relative to the component: it is in local space. No export in the corpus says
+		 * otherwise (71 stateless emitters across 21 cosmetic systems carry no bLocalSpace), and a
+		 * new 5.4 emitter starts in world space. Left there, a mesh with no orientation module
+		 * keeps the world's rotation instead of the component's: NS_Emote_PeonyPizza_Face's face
+		 * stayed side-on to a player turned toward the camera, while its stateful siblings,
+		 * authored in local space, turned with them. */
+		Data->bLocalSpace = true;
 		Properties.TryGetBoolField(TEXT("bLocalSpace"), Data->bLocalSpace);
 		/* bDeterministic in 6.0, bDeterminism before */
 		if (!Properties.TryGetBoolField(TEXT("bDeterministic"), Data->bDeterminism)) Properties.TryGetBoolField(TEXT("bDeterminism"), Data->bDeterminism);
@@ -1220,7 +1527,35 @@ namespace {
 		AddModule(Graph, EUsage::ParticleUpdateScript, TEXT("Modules/Update/Lifetime/ParticleState"));
 
 		const TArray<TSharedPtr<FJsonValue>>* Modules = nullptr;
-		if (Properties.TryGetArrayField(TEXT("Modules"), Modules)) {
+		Properties.TryGetArrayField(TEXT("Modules"), Modules);
+
+		/* A light's diffuse scale, worked out before the modules are converted, since it is the
+		 * spawn color InitializeParticle sets that carries it (see RestoreLightAttributes). Only
+		 * where the emitter draws nothing but lights, so nothing else it draws is brightened. */
+		GLightColorScale = FVector4f(1, 1, 1, 1);
+		bGLightColorScaleApplied = false;
+		const TArray<UNiagaraRendererProperties*>& Drawn = Data->GetRenderers();
+		const bool bOnlyLights = !Drawn.IsEmpty() && !Drawn.ContainsByPredicate([](const UNiagaraRendererProperties* Renderer) {
+			return !Renderer->IsA<UNiagaraLightRendererProperties>();
+		});
+		for (int32 Index = 0; bOnlyLights && Modules != nullptr && Index < Modules->Num(); ++Index) {
+			const TSharedPtr<FJsonObject>* Fields = nullptr;
+			if (!(*Modules)[Index].IsValid() || !(*Modules)[Index]->TryGetObject(Fields)) continue;
+			FUObjectExport* Export = Exports.GetExportByObjectPath(*Fields);
+			if (!Export->IsJsonValid() || Export->GetType() != TEXT("NiagaraStatelessModule_LightAttributes")) continue;
+			const FJsonObject* Light = ObjectField(*Export->JsonObject, TEXT("Properties"));
+			bool bEnabled = true;
+			bool bApply = false;
+			if (Light == nullptr || (Light->TryGetBoolField(TEXT("bEnabled"), bEnabled) && !bEnabled) || !Light->TryGetBoolField(TEXT("bApplyDiffuseScale"), bApply) || !bApply) continue;
+			GModule = TEXT("LightAttributes");
+			const FDefault Default = DefaultFor(TEXT("DiffuseScale"));
+			float Diffuse = 1;
+			if (ConstantOf(ObjectField(*Light, TEXT("DiffuseScale")), Default.bSet ? Default.Value.X : 1.0f, Diffuse) && Diffuse >= 0) {
+				GLightColorScale = FVector4f(Diffuse, Diffuse, Diffuse, 1);
+			}
+		}
+
+		if (Modules != nullptr) {
 			for (const TSharedPtr<FJsonValue>& Ref : *Modules) {
 				const TSharedPtr<FJsonObject>* Fields = nullptr;
 				if (!Ref.IsValid() || !Ref->TryGetObject(Fields)) continue;
@@ -1237,7 +1572,7 @@ namespace {
 				const FJsonObject& ModuleJson = Module != nullptr ? *Module : Default;
 				/* Light attributes go onto the emitter's light renderers rather than into the graph */
 				const bool bKnown = Export->IsJsonValid() && (Type == TEXT("LightAttributes")
-					? RestoreLightAttributes(Emitter, ModuleJson)
+					? RestoreLightAttributes(Emitter, Graph, ModuleJson)
 					: RestoreModule(Graph, Type, ModuleJson));
 				/* A module that failed on named inputs is said by them; one with nothing named is
 				 * a module there is no 5.4 equivalent mapped for */

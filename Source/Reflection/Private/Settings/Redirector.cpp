@@ -9,6 +9,7 @@
 #include "Settings/ReflectionSettings.h"
 #include "Settings/Runtime.h"
 #include "Importers/Constructor/Importer.h"
+#include "Utilities/AssetPaths.h"
 
 /********* Redirect History ************ */
 TMap<FString, FString> FRRedirects::History;
@@ -198,6 +199,63 @@ FRRedirectPreview FRRedirects::Preview(const FString& InPath) {
 
 void FRRedirects::Reverse(FString& Path) {
 	if (const FString* Original = History.Find(Path)) Path = *Original;
+}
+
+FString FRRedirects::RedirectReference(const FString& Reference) {
+	FString Path = Reference.TrimStartAndEnd();
+
+	/* Written with its kind in front of it, Class'/Game/A/B.B_C', which is the path in the quotes */
+	if (int32 Quote; Path.EndsWith(TEXT("'")) && Path.FindChar(TEXT('\''), Quote) && Quote < Path.Len() - 1) {
+		Path = Path.Mid(Quote + 1, Path.Len() - Quote - 2);
+	}
+
+	if (Path.IsEmpty() || Path == TEXT("None")) return FString();
+
+	/* The cloud's spelling of a project path, which is what older builds write */
+	if (!Path.StartsWith(TEXT("/"))) Path = ToEditorPackagePathDirect(Path);
+
+	/* Code is where the build put it. A point matching anywhere in a path would otherwise reach
+	 * into the name of a class. */
+	if (Path.StartsWith(TEXT("/Script/"))) return Path;
+
+	/* Moved as the package it is in, since the package is what an imported asset is placed by, and
+	 * the asset and anything inside it follow along */
+	int32 Cut = INDEX_NONE;
+	for (int32 At = 0; At < Path.Len(); ++At) {
+		if (Path[At] == TEXT('.') || Path[At] == TEXT(':')) {
+			Cut = At;
+			break;
+		}
+	}
+
+	FString Package = Cut == INDEX_NONE ? Path : Path.Left(Cut);
+	const FString Rest = Cut == INDEX_NONE ? FString() : Path.RightChop(Cut);
+
+	/* An asset named apart from its package is split out into a package of its own when packages
+	 * are kept apart, and the redirect asks after that one as well, as it does for a hard reference */
+	FString SplitPackage;
+
+	if (const UReflectionSettings* Settings = GetSettings(); Settings != nullptr && Settings->bRedirectOnlyMissingAssets && Rest.StartsWith(TEXT("."))) {
+		const FString Asset = Rest.RightChop(1);
+
+		if (!Asset.IsEmpty() && !Asset.Contains(TEXT(":")) && !Asset.Contains(TEXT(".")) && Asset != FPackageName::GetShortName(Package)) {
+			SplitPackage = FPackageName::GetLongPackagePath(Package) / Asset;
+		}
+	}
+
+	const FString Before = Package;
+	Redirect(Package, SplitPackage);
+
+	/* Engine content the engine hasn't got, which comes in under the engine content folder instead.
+	 * Where the engine has it, it is the engine's, the same as a hard reference finds it. */
+	if (Package.Equals(Before, ESearchCase::CaseSensitive) && FPackageName::IsValidLongPackageName(Package)
+		&& FindPackage(nullptr, *Package) == nullptr && !FPackageName::DoesPackageExist(Package)) {
+		if (FString Destination; FAssetUtilities::TryGetEngineContentDestination(Package, Destination)) {
+			Package = Destination;
+		}
+	}
+
+	return Package + Rest;
 }
 
 TArray<FString> FRRedirects::Sources(const FString& Path) {

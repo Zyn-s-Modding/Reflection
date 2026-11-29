@@ -1860,7 +1860,7 @@ FBytecodeGraph::FValue FBytecodeGraph::Read(const FUObjectJsonValueExport& Expre
 	 *
 	 * Asked and answered here rather than at each way out of the reading below, so every kind of
 	 * expression is shared on the same terms. */
-	const FString Same = bTidy ? Canonical(Expression) + Stamp(Expression) : FString();
+	const FString Same = Canonical(Expression) + Stamp(Expression);
 
 	if (!Same.IsEmpty()) {
 		if (const FShared* Known = Reused.Find(Same)) {
@@ -2831,9 +2831,7 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 			/* Taking a struct apart is one node however many of its fields are wanted: reading three
 			 * of them is three reads of the same node, not three of the node. What identifies it is
 			 * the struct it takes apart, so the field is left out of what it is remembered by. */
-			const FString SameBreak = bTidy
-				? Canonical(Expression.GetObject(TEXT("StructExpression"))) + TEXT("|apart|") + Struct->GetName()
-				: FString();
+			const FString SameBreak = Canonical(Expression.GetObject(TEXT("StructExpression"))) + TEXT("|apart|") + Struct->GetName();
 
 			UK2Node_BreakStruct* Node = nullptr;
 
@@ -2952,7 +2950,19 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 	 * The compiler wraps one where the machine has to be told something the graph does not say: that
 	 * it may be stepped over, that it is reached through an interface, that what is held is a path
 	 * rather than the thing itself. What somebody drew is the value inside. */
-	if (Token == TEXT("EX_Skip") || Token == TEXT("EX_InterfaceContext") || Token == TEXT("EX_SoftObjectConst") || Token == TEXT("EX_FieldPathConst")) {
+	/* A soft reference is the game's path written as a string, so it is pointed where the asset is
+	 * here, the same as one held in a property */
+	if (Token == TEXT("EX_SoftObjectConst")) {
+		FValue Held = Read(Inner(Expression));
+
+		if (Held.Pin == nullptr && !Held.Literal.IsEmpty()) {
+			if (const FString Here = FRRedirects::RedirectReference(Held.Literal); !Here.IsEmpty()) Held.Literal = Here;
+		}
+
+		return Held;
+	}
+
+	if (Token == TEXT("EX_Skip") || Token == TEXT("EX_InterfaceContext") || Token == TEXT("EX_FieldPathConst")) {
 		return Read(Inner(Expression));
 	}
 
@@ -4908,10 +4918,7 @@ int32 FBytecodeGraph::DeclareLocals() {
 	FindConstants();
 	FindAnswers();
 	FindPureCasts();
-
-	if (bTidy) {
-		FindMacros();
-	}
+	FindMacros();
 
 	int32 Added = 0;
 
@@ -5712,9 +5719,7 @@ void FBytecodeGraph::Clear() {
 int32 FBytecodeGraph::Build() {
 	if (Graph == nullptr) return 0;
 
-	if (bTidy) {
-		FindMacros();
-	}
+	FindMacros();
 
 	/* Cleared only when the whole graph is being laid out.
 	 *
@@ -6361,20 +6366,8 @@ int32 FBytecodeGraph::Build() {
 
 	/* Put back whatever was written as one node before anything is laid out, so what is laid out is
 	 * what the reader will see */
-	if (bTidy) {
-		/* Any of them can be left out by name, since one or two trade a little of the script for how it reads */
-		FString Skipping;
-		/* Read past the commas, which a value is otherwise cut off at */
-		FParse::Value(FCommandLine::Get(), TEXT("skiptidy="), Skipping, false);
-
-		TArray<FString> LeftOut;
-		Skipping.ParseIntoArray(LeftOut, TEXT(","));
-
-		for (const TSharedRef<FGraphTidy>& Tidy : GetGraphTidies()) {
-			if (LeftOut.Contains(Tidy->GetName())) continue;
-
-			Tidy->Apply(Graph);
-		}
+	for (const TSharedRef<FGraphTidy>& Tidy : GetGraphTidies()) {
+		Tidy->Apply(Graph);
 	}
 
 	/* Tied on last. A node that is rebuilt while the graph is being laid out takes its links with

@@ -6,6 +6,7 @@
 #include "Engine/Log.h"
 #include "MetasoundAssetBase.h"
 #include "MetasoundAssetManager.h"
+#include "MetasoundEditorGraphNode.h"
 #include "MetasoundEditorSubsystem.h"
 #include "MetasoundFrontendDocument.h"
 #include "MetasoundUObjectRegistry.h"
@@ -45,6 +46,36 @@ namespace {
 		}
 	}
 
+	/* Puts each node's pin values back in the document, and onto the pins of its editor node so
+	 * the editor shows them. Says how many were missing. */
+	int32 RestoreNodeLiterals(FMetasoundAssetBase& Asset, const TMap<FGuid, TArray<FMetasoundFrontendVertexLiteral>>& Kept) {
+		int32 Restored = 0;
+		TMap<FGuid, const FMetasoundFrontendNode*> Nodes;
+		for (FMetasoundFrontendNode& Node : Asset.GetDocumentChecked().RootGraph.Graph.Nodes) {
+			Nodes.Add(Node.GetID(), &Node);
+			const TArray<FMetasoundFrontendVertexLiteral>* Literals = Kept.Find(Node.GetID());
+			if (Literals == nullptr) continue;
+			for (const FMetasoundFrontendVertexLiteral& Literal : *Literals) {
+				if (!Node.InputLiterals.ContainsByPredicate([&Literal](const FMetasoundFrontendVertexLiteral& Present) { return Present.VertexID == Literal.VertexID; })) Restored++;
+			}
+			Node.InputLiterals = *Literals;
+		}
+
+		const UEdGraph* Graph = Asset.GetGraph();
+		if (Graph == nullptr) return Restored;
+		for (UEdGraphNode* EditorNode : Graph->Nodes) {
+			const UMetasoundEditorGraphNode* MetaSoundNode = Cast<UMetasoundEditorGraphNode>(EditorNode);
+			const FMetasoundFrontendNode* const* Node = MetaSoundNode != nullptr ? Nodes.Find(MetaSoundNode->GetNodeID()) : nullptr;
+			if (Node == nullptr) continue;
+			for (const FMetasoundFrontendVertexLiteral& Literal : (*Node)->InputLiterals) {
+				const FMetasoundFrontendVertex* Vertex = (*Node)->Interface.Inputs.FindByPredicate([&Literal](const FMetasoundFrontendVertex& Input) { return Input.VertexID == Literal.VertexID; });
+				if (Vertex == nullptr) continue;
+				if (UEdGraphPin* Pin = EditorNode->FindPin(Vertex->Name, EGPD_Input)) Pin->DefaultValue = Literal.Value.ToString();
+			}
+		}
+		return Restored;
+	}
+
 	void EnsureGraph(UObject* MetaSound, const UObject* Asked, TSet<const UObject*>& Seen, TArray<UObject*>* Repaired) {
 		using namespace Metasound::Frontend;
 
@@ -74,13 +105,35 @@ namespace {
 		/* The editor sets up what one uses before the one using it, and would set up any of them
 		 * still without a graph as a new asset */
 		for (FMetasoundAssetBase* Reference : Used) {
-			if (Reference != nullptr) EnsureGraph(Reference->GetOwningAsset(), Asked, Seen, Repaired);
+			if (Reference == nullptr) continue;
+			EnsureGraph(Reference->GetOwningAsset(), Asked, Seen, Repaired);
+
+			/* Registered before this one's graph is drawn, which looks each of them up by class key
+			 * to show its pins (and otherwise warns it may fail to build) */
+			if (!Reference->IsRegistered()) Reference->RegisterGraphWithFrontend();
 		}
 
 		if (Asset->GetGraph() != nullptr) return;
 
+		/* Drawing a node looks up the type of every pin it has, and the editor stops at a type it
+		 * has never registered */
+		if (MetaSound != Asked) RepairImportedMetaSoundDocument(Asset->GetDocumentChecked());
+
 		const int32 Placed = LayoutMetaSoundNodes(Asset->GetDocumentChecked());
+
+		/* The editor makes each node's editor node as though the node had just been placed, and
+		 * a just-placed node has its pins' values cleared back to their defaults. An imported
+		 * node's values are what the sound does (which way a compare goes, how loud an envelope
+		 * holds), so they are kept aside and put back once the graph is there. */
+		TMap<FGuid, TArray<FMetasoundFrontendVertexLiteral>> Kept;
+		for (const FMetasoundFrontendNode& Node : Asset->GetDocumentChecked().RootGraph.Graph.Nodes) {
+			if (!Node.InputLiterals.IsEmpty()) Kept.Add(Node.GetID(), Node.InputLiterals);
+		}
+
 		UMetaSoundEditorSubsystem::GetChecked().InitEdGraph(*MetaSound);
+
+		const int32 Restored = RestoreNodeLiterals(*Asset, Kept);
+		if (Restored > 0) UE_LOG(LogReflection, Display, TEXT("%s: put back %d pin value(s) the editor cleared"), *MetaSound->GetPathName(), Restored);
 
 		UE_LOG(LogReflection, Display, TEXT("%s: set up its editor graph (%d node(s) placed)"), *MetaSound->GetPathName(), Placed);
 

@@ -373,13 +373,6 @@ private:
 	/* Ways out that something tried to claim twice */
 	TArray<FString> Contested;
 
-	/* Whether the graph is being made for somebody to read.
-	 *
-	 * A run with nobody in front of it is checking the bytecode comes back the same, and every
-	 * tidying up is one more thing between what was read and what is compared. A run with somebody
-	 * in front of it wants the graph they would have written. */
-	const bool bTidy = !IsRunningCommandlet() || FParse::Param(FCommandLine::Get(), TEXT("tidy"));
-
 	/* Something already worked out, and where it was worked out */
 	struct FShared {
 		UEdGraphPin* Pin = nullptr;

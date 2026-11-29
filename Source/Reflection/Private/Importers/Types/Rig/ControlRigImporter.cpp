@@ -681,6 +681,14 @@ void IControlRigImporter::ConstructGraph(UControlRigBlueprint* Blueprint) const 
 		);
 	}
 
+	if (Stats.RedirectedFunctions.Num() > 0) {
+		FImportIssues::Report(
+			EImportIssue::Data,
+			TEXT("Nodes this engine build doesn't have call the rig functions a redirect names instead"),
+			FString::Join(Stats.RedirectedFunctions, TEXT(", "))
+		);
+	}
+
 	if (Stats.MismatchedFunctions.Num() > 0) {
 		FImportIssues::Report(
 			EImportIssue::Data,
@@ -749,7 +757,8 @@ void IControlRigImporter::ConstructSettings(UControlRigBlueprint* Blueprint) con
 				const FString AssetPathName = ShapeLibrary.GetString(TEXT("AssetPathName"));
 				if (AssetPathName.IsEmpty() || AssetPathName == TEXT("None")) continue;
 
-				ShapeLibraries.Add(TSoftObjectPtr<UControlRigShapeLibrary>(FSoftObjectPath(AssetPathName)));
+				/* Where the library is here, which a redirect may have moved it from */
+				ShapeLibraries.Add(TSoftObjectPtr<UControlRigShapeLibrary>(FSoftObjectPath(FRRedirects::RedirectReference(AssetPathName))));
 			}
 
 			if (ShapeLibraries.Num() > 0) {

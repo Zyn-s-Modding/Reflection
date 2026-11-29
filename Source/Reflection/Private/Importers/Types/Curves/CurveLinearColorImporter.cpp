@@ -29,6 +29,13 @@ bool ICurveLinearColorImporter::Import() {
 		}
 	}
 
+	/* Everything else the curve keeps. The hue, saturation, brightness, vibrance and alpha
+	 * adjustments are applied to every value it gives, and so to every atlas row built from it:
+	 * a curve whose keys are blue can be orange once its hue is turned. */
+	GetObjectSerializer()->DeserializeObjectProperties(RemovePropertiesShared(GetAssetData(), {
+		"FloatCurves"
+	}), CurveLinearColor);
+
 	/* Handle edit changes, and add it to the content browser */
 	return OnAssetCreation(CurveLinearColor);
 }

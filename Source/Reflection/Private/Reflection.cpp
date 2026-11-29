@@ -13,6 +13,7 @@
 #include "Http.h"
 #include "Modules/Versioning.h"
 #include "Modules/Support.h"
+#include "Modules/Cloud/MirrorBridge.h"
 
 #include "Modules/UI/StyleModule.h"
 #include "Modules/UI/SupportedAssets/SupportedAssetsTab.h"
@@ -92,6 +93,9 @@ void FReflectionModule::StartupModule() {
 
 	FReflectionSupport::Register();
 
+	/* Mirror's asset browser sends assets here, which the editor has to ask it for */
+	FMirrorBridge::Register();
+
 #if UE5_1_BEYOND
 	if (!IsRunningCommandlet()) {
 		RegisterNiagaraRepair();
@@ -139,6 +143,7 @@ void FReflectionModule::ShutdownModule() {
 #endif
 
 	FReflectionSupport::Unregister();
+	FMirrorBridge::Unregister();
 
 	/* Shutdown the plugin style */
 	FReflectionStyle::Shutdown();

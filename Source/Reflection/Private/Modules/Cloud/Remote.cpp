@@ -7,6 +7,7 @@
 #include "Misc/ScopedSlowTask.h"
 #include "Engine/Log.h"
 #include "Modules/Cloud/Prefetch.h"
+#include "Modules/Cloud/MirrorBridge.h"
 
 namespace {
 	/* How long a blocking wait sits between HTTP ticks: short enough that a quick reply isn't
@@ -160,6 +161,9 @@ FReflectionHttpResponse FRemoteUtilities::ExecuteRequestBlocking(FReflectionHttp
 
 		/* Nor the fetches running ahead of the import, which want starting as others finish */
 		FCloudPrefetch::Tick();
+
+		/* Nor what Mirror is shown of an import it asked for, which is mostly written while parked here */
+		FMirrorBridge::Pump();
 
 		if (EHttpRequestStatus::Processing != HttpRequest->GetStatus()) break;
 

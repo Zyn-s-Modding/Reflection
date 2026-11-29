@@ -15,6 +15,7 @@ class URigVMController;
 class URigVMGraph;
 class URigVMNode;
 class URigVMPin;
+class URigVMLibraryNode;
 
 struct FRigVMFunction;
 
@@ -30,6 +31,10 @@ struct FRigVMGraphStats {
 
 	/* Functions this engine build doesn't have, so their nodes could not be made */
 	TArray<FString> MissingFunctions;
+
+	/* Functions this engine build doesn't have that a redirect points at a rig function instead,
+	 * each said as "unit -> rig function" */
+	TArray<FString> RedirectedFunctions;
 
 	/* Functions this engine build spells differently to the one the rig was cooked from, and how
 	 * many pins were dropped because only the game's version has them */
@@ -98,6 +103,10 @@ private:
 		TArray<bool> ArgumentIsOutput;
 
 		URigVMNode* Node = nullptr;
+
+		/* The rig function standing in for a unit this engine doesn't have, when a redirect names
+		 * one. The node is then a call to it, and Function is null. */
+		URigVMLibraryNode* Redirected = nullptr;
 	};
 
 	/* An execute block: a range of instructions hanging off one pin of a control flow node */
@@ -117,6 +126,16 @@ private:
 	void ExpandCallables(const FUObjectJsonValueExport& ByteCode, TArray<FUObjectJsonValueExport>& Instructions,
 		TArray<FUObjectJsonValueExport>& BranchInfos, TArray<int32>& EntryInstructions);
 	void CollectNodes(const TArray<FUObjectJsonValueExport>& Instructions, const TArray<FString>& FunctionNames);
+
+	/* Fills Node in as a call to the rig function a redirect names for a unit this engine doesn't
+	 * have. False when nothing redirects it, or what it names isn't a function that takes it. */
+	bool RedirectMissingUnit(const FString& FunctionName, FNode& Node);
+
+	/* A pin on one of the rebuilt nodes by the path the cooked rig spells it with. A call to a
+	 * rig function standing in for a unit takes the unit's struct pins member by member, so a path
+	 * into a struct pin it hasn't got ("Curve.bLPecAlpha") is the argument named after the rest
+	 * ("bLPecAlpha"). */
+	static URigVMPin* FindNodePin(URigVMNode* Node, const FString& PinPath);
 
 	/* Gives every register to the pin it is named after, written pins first */
 	void ClaimRegisters();
@@ -182,6 +201,15 @@ private:
 
 	TArray<FNode> Nodes;
 	TMap<int32, int32> InstructionToNode;
+
+	/* Variable setters standing in for a node that wrote one of its outputs straight into a rig
+	 * variable: they run right after that node's own instruction, which already names the node */
+	TMultiMap<int32, int32> SettersAfterInstruction;
+
+	/* What the cooked VM's own registry says of each function it calls: the struct it runs and its
+	 * arguments in operand order. The only account there is of a unit this engine doesn't have. */
+	TMap<FString, FString> CookedStructs;
+	TMap<FString, TArray<FString>> CookedArguments;
 
 	TMap<FString, URigVMNode*> VariableGetters;
 	TSet<FString> NodeNames;

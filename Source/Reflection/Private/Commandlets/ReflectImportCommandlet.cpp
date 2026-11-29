@@ -12,7 +12,6 @@
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraphPin.h"
-#include "Importers/Types/Blueprint/GraphLayout.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Interfaces/ISlateNullRendererModule.h"
 #include "Styling/AppStyle.h"
@@ -25,6 +24,9 @@
 #include "Importers/Types/Texture/TextureTypes.h"
 #include "Importers/Types/World/LevelRead.h"
 #include "Modules/Cloud/Cloud.h"
+#include "Modules/Cloud/MirrorBridge.h"
+#include "HttpManager.h"
+#include "HttpModule.h"
 #include "Importers/Constructor/Asset.h"
 #include "Settings/Redirector.h"
 
@@ -53,16 +55,6 @@
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystemInstance.h"
 #include "NiagaraSystemInstanceController.h"
-#include "Engine/SkeletalMesh.h"
-#include "SkinnedAssetCompiler.h"
-#include "Modules/Cloud/Tools/SkeletalMeshData.h"
-#include "Rendering/SkeletalMeshModel.h"
-#include "Rendering/SkeletalMeshLODModel.h"
-#include "Animation/SkinWeightProfile.h"
-#include "Engine/SkeletalMeshSampling.h"
-#include "Engine/SkinnedAssetCommon.h"
-#include "Rendering/SkeletalMeshRenderData.h"
-#include "Rendering/SkeletalMeshLODRenderData.h"
 /* 5.0 gathered what a save is told into a header of its own */
 #if ENGINE_UE5
 #include "UObject/SavePackage.h"
@@ -73,114 +65,16 @@ DECLARE_LOG_CATEGORY_CLASS(LogReflectImport, All, All);
 /* MetaSoundCheck.cpp: -metasoundcheck=, which looks a MetaSound over and plays it */
 bool RunMetaSoundCheck(const FString& Params, int32& OutResult);
 
-/* Writes where every node of a graph sits, how big it draws, where its pins are and what each is
- * wired to, so a layout can be looked at without an editor window open to look at it in. Sizes are
- * measured the same way the layout measured them. Says how many nodes sit on top of one another. */
-static void DumpGraph(const UEdGraph* Graph, const FString& Directory) {
-	TArray<const UEdGraphNode*> Nodes;
-	TMap<const UEdGraphNode*, int32> Index;
+/* ReferenceCheck.cpp: -refcheck=<folder or package> on its own, or -refcheck beside -path to check
+ * what the import saved, which says every reference a redirect would still move */
+bool RunReferenceCheck(const FString& Params, int32& OutResult);
 
-	for (const UEdGraphNode* Node : Graph->Nodes) {
-		if (Node == nullptr) continue;
+/* Plays a body and an attached head and says how far apart they end up: see AnimProbe.cpp */
+bool RunAnimProbe(const FString& Params, int32& OutResult);
+void ReportPackageReferences(const TArray<FString>& PackageNames);
 
-		Index.Add(Node, Nodes.Add(Node));
-	}
-
-	TArray<FGraphNodeFootprint> Prints;
-
-	for (const UEdGraphNode* Node : Nodes) Prints.Add(MeasureGraphNode(const_cast<UEdGraphNode*>(Node)));
-
-	TArray<TSharedPtr<FJsonValue>> Written;
-
-	for (int32 At = 0; At < Nodes.Num(); ++At) {
-		const UEdGraphNode* Node = Nodes[At];
-		const FGraphNodeFootprint& Print = Prints[At];
-
-		const TSharedRef<FJsonObject> One = MakeShared<FJsonObject>();
-
-		One->SetStringField(TEXT("name"), Node->GetName());
-		One->SetStringField(TEXT("class"), Node->GetClass()->GetName());
-		One->SetStringField(TEXT("title"), Node->GetNodeTitle(ENodeTitleType::FullTitle).ToString());
-		One->SetNumberField(TEXT("x"), Node->NodePosX);
-		One->SetNumberField(TEXT("y"), Node->NodePosY);
-		One->SetNumberField(TEXT("w"), Print.Size.X);
-		One->SetNumberField(TEXT("h"), Print.Size.Y);
-		One->SetNumberField(TEXT("overhang"), Print.TopOverhang);
-		One->SetBoolField(TEXT("measured"), Print.bMeasured);
-
-		TArray<TSharedPtr<FJsonValue>> Pins;
-
-		for (const UEdGraphPin* Pin : Node->Pins) {
-			if (Pin == nullptr) continue;
-
-			const TSharedRef<FJsonObject> Held = MakeShared<FJsonObject>();
-
-			Held->SetStringField(TEXT("name"), Pin->PinName.ToString());
-			Held->SetStringField(TEXT("dir"), Pin->Direction == EGPD_Input ? TEXT("in") : TEXT("out"));
-			Held->SetStringField(TEXT("cat"), Pin->PinType.PinCategory.ToString());
-			Held->SetBoolField(TEXT("hidden"), Pin->bHidden);
-			Held->SetNumberField(TEXT("y"), Print.PinY(Pin));
-
-			TArray<TSharedPtr<FJsonValue>> Links;
-
-			for (const UEdGraphPin* Linked : Pin->LinkedTo) {
-				const int32* Other = Linked != nullptr ? Index.Find(Linked->GetOwningNode()) : nullptr;
-
-				if (Other == nullptr) continue;
-
-				const TSharedRef<FJsonObject> Link = MakeShared<FJsonObject>();
-				Link->SetNumberField(TEXT("node"), *Other);
-				Link->SetStringField(TEXT("pin"), Linked->PinName.ToString());
-
-				Links.Add(MakeShared<FJsonValueObject>(Link));
-			}
-
-			Held->SetArrayField(TEXT("links"), Links);
-
-			Pins.Add(MakeShared<FJsonValueObject>(Held));
-		}
-
-		One->SetArrayField(TEXT("pins"), Pins);
-
-		Written.Add(MakeShared<FJsonValueObject>(One));
-	}
-
-	/* Two nodes overlap where their boxes do, which is what a reader sees as one node hiding another */
-	int32 Overlaps = 0;
-
-	for (int32 A = 0; A < Nodes.Num(); ++A) {
-		for (int32 B = A + 1; B < Nodes.Num(); ++B) {
-			const double AL = Nodes[A]->NodePosX, AT = Nodes[A]->NodePosY - Prints[A].TopOverhang;
-			const double BL = Nodes[B]->NodePosX, BT = Nodes[B]->NodePosY - Prints[B].TopOverhang;
-
-			if (AL < BL + Prints[B].Size.X && BL < AL + Prints[A].Size.X && AT < BT + Prints[B].Size.Y + Prints[B].TopOverhang && BT < AT + Prints[A].Size.Y + Prints[A].TopOverhang) {
-				Overlaps++;
-			}
-		}
-	}
-
-	const TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
-	Root->SetStringField(TEXT("graph"), Graph->GetPathName());
-	Root->SetStringField(TEXT("class"), Graph->GetClass()->GetName());
-	Root->SetNumberField(TEXT("overlaps"), Overlaps);
-	Root->SetArrayField(TEXT("nodes"), Written);
-
-	FString Text;
-	const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Text);
-	FJsonSerializer::Serialize(Root, Writer);
-
-	FString Named = Graph->GetPathName();
-
-	for (TCHAR& Letter : Named) {
-		if (!FChar::IsAlnum(Letter)) Letter = TEXT('_');
-	}
-
-	const FString File = FPaths::Combine(Directory, Named + TEXT(".json"));
-
-	FFileHelper::SaveStringToFile(Text, *File);
-
-	UE_LOG(LogReflectImport, Display, TEXT("graph \"%s\": %d node(s), %d overlapping pair(s), written to %s"), *Graph->GetPathName(), Nodes.Num(), Overlaps, *File);
-}
+/* Every package SaveDirtyPackages wrote, for -refcheck to look over once an import is done */
+static TArray<FString> GSavedThisImport;
 
 /* Save the generated project packages. Loading a dependency can also dirty built-in engine assets. */
 static int32 SaveDirtyPackages() {
@@ -215,6 +109,7 @@ static int32 SaveDirtyPackages() {
 		if (UPackage::SavePackage(One, nullptr, RF_Public | RF_Standalone, *FileName)) {
 #endif
 			Saved++;
+			GSavedThisImport.AddUnique(One->GetName());
 		} else {
 			UE_LOG(LogReflectImport, Warning, TEXT("could not save %s"), *FileName);
 		}
@@ -403,78 +298,6 @@ static int32 ReportNiagaraCompile(UNiagaraSystem* System) {
 	return Errors;
 }
 
-/* What a skeletal mesh can be sampled with: per LOD, the triangles its render data has against the
- * whole-mesh area-weighted sampler built for it (Niagara's uniformly distributed sampling reads
- * that sampler, and only for a LOD that has bSupportUniformlyDistributedSampling), plus the named
- * sampling regions against the region data built for them. */
-static int32 ReportSkeletalMeshSampling(const USkeletalMesh* Mesh) {
-	if (Mesh == nullptr) return 0;
-	const FSkeletalMeshSamplingInfo& Sampling = Mesh->GetSamplingInfo();
-	const FSkeletalMeshSamplingBuiltData& Built = Sampling.GetBuiltData();
-	const FSkeletalMeshRenderData* Render = Mesh->GetResourceForRendering();
-	const int32 Lods = Mesh->GetLODNum();
-	int32 Uniform = 0;
-	int32 Unbuilt = 0;
-	for (int32 Lod = 0; Lod < Lods; ++Lod) {
-		const FSkeletalMeshLODInfo* Info = Mesh->GetLODInfo(Lod);
-		const bool bUniform = Info != nullptr && Info->bSupportUniformlyDistributedSampling;
-		const int32 Triangles = Render != nullptr && Render->LODRenderData.IsValidIndex(Lod) ? Render->LODRenderData[Lod].GetTotalFaces() : -1;
-		const bool bHasSampler = Built.WholeMeshBuiltData.IsValidIndex(Lod);
-		const int32 Entries = bHasSampler ? Built.WholeMeshBuiltData[Lod].AreaWeightedTriangleSampler.GetNumEntries() : -1;
-		Uniform += bUniform ? 1 : 0;
-		const bool bMissing = bUniform && Entries != Triangles;
-		Unbuilt += bMissing ? 1 : 0;
-		UE_LOG(LogReflectImport, Display, TEXT("sampling: %s LOD %d: %d triangle(s), uniform sampling %s, whole-mesh sampler %s"),
-			*Mesh->GetName(), Lod, Triangles, bUniform ? TEXT("on") : TEXT("off"),
-			bHasSampler ? *FString::Printf(TEXT("%d entr%s, weight %.3f"), Entries, Entries == 1 ? TEXT("y") : TEXT("ies"),
-				Built.WholeMeshBuiltData[Lod].AreaWeightedTriangleSampler.GetTotalWeight()) : TEXT("not built"));
-	}
-	UE_LOG(LogReflectImport, Display, TEXT("sampling check for %s: %d LOD(s), %d with uniform sampling, %d whose sampler doesn't cover its triangles; %d region(s), %d built"),
-		*Mesh->GetPathName(), Lods, Uniform, Unbuilt, Sampling.Regions.Num(), Built.RegionBuiltData.Num());
-
-	/* Skin weight profiles: the entries the mesh lists, against the weights each imported LOD holds */
-#if WITH_EDITORONLY_DATA
-	TArray<FString> Profiles;
-	for (const FSkinWeightProfileInfo& Info : Mesh->GetSkinWeightProfiles()) Profiles.Add(Info.Name.ToString());
-	int32 WithWeights = 0;
-	if (const FSkeletalMeshModel* Imported = const_cast<USkeletalMesh*>(Mesh)->GetImportedModel()) {
-		for (int32 Lod = 0; Lod < Imported->LODModels.Num(); ++Lod) {
-			const FSkeletalMeshLODModel& Model = Imported->LODModels[Lod];
-			for (const TPair<FName, FImportedSkinWeightProfileData>& Pair : Model.SkinWeightProfiles) {
-				WithWeights++;
-				/* Every vertex's influences have to add up to full weight, or it skins short */
-				int32 Short = 0;
-				int32 Differing = 0;
-				for (int32 Vertex = 0; Vertex < Pair.Value.SkinWeights.Num(); ++Vertex) {
-					const FRawSkinWeight& Weight = Pair.Value.SkinWeights[Vertex];
-					uint32 Sum = 0;
-					for (int32 Influence = 0; Influence < MAX_TOTAL_INFLUENCES; ++Influence) Sum += Weight.InfluenceWeights[Influence];
-					Short += Sum == TNumericLimits<uint16>::Max() ? 0 : 1;
-
-					/* Against the LOD's own skinning: what the profile actually changes */
-					int32 Section = INDEX_NONE, InSection = INDEX_NONE;
-					Model.GetSectionFromVertexIndex(Vertex, Section, InSection);
-					if (!Model.Sections.IsValidIndex(Section) || !Model.Sections[Section].SoftVertices.IsValidIndex(InSection)) continue;
-					const FSoftSkinVertex& Own = Model.Sections[Section].SoftVertices[InSection];
-					for (int32 Influence = 0; Influence < MAX_TOTAL_INFLUENCES; ++Influence) {
-						if (Own.InfluenceWeights[Influence] != Weight.InfluenceWeights[Influence]
-							|| (Weight.InfluenceWeights[Influence] > 0 && Own.InfluenceBones[Influence] != Weight.InfluenceBones[Influence])) {
-							Differing++;
-							break;
-						}
-					}
-				}
-				UE_LOG(LogReflectImport, Display, TEXT("skin weights: %s LOD %d: profile %s, %d weight(s) for %d vertices, %d not summing to full, %d differing from the LOD's own skinning"),
-					*Mesh->GetName(), Lod, *Pair.Key.ToString(), Pair.Value.SkinWeights.Num(), Model.NumVertices, Short, Differing);
-			}
-		}
-	}
-	UE_LOG(LogReflectImport, Display, TEXT("skin weight check for %s: %d profile(s) listed (%s), %d LOD profile(s) with weights"),
-		*Mesh->GetPathName(), Profiles.Num(), *FString::Join(Profiles, TEXT(", ")), WithWeights);
-#endif
-	return Unbuilt;
-}
-
 int32 UReflectImportCommandlet::Main(const FString& Params) {
 	/* An ensure is logged and carried on from rather than reported. Reported from a commandlet on a Mac,
 	 * the engine starts a reporter process, trips over itself while starting it, and waits forever on
@@ -505,6 +328,67 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 		FModuleManager::Get().LoadModule(TEXT("EditorStyle"));
 
 		UE_LOG(LogReflectImport, Display, TEXT("Slate started with nothing to draw to, for measuring nodes (style \"%s\")"), *FAppStyle::GetAppStyleSetName().ToString());
+	}
+
+	/* Serves Mirror's asset browser with nobody at the editor: -mirrorbridge. Each asset Mirror sends
+	 * is imported as though it had been asked for with -path, and what this logs goes back to Mirror
+	 * as it would from an open editor. -bridgeidle=<seconds> stops once that long has gone by with
+	 * nothing sent; left out, it runs until it is stopped. */
+	if (FParse::Param(*Params, TEXT("mirrorbridge"))) {
+		double IdleLimit = 0.0;
+		FParse::Value(*Params, TEXT("bridgeidle="), IdleLimit);
+
+		FString Rest = Params.Replace(TEXT("-mirrorbridge"), TEXT(""));
+
+		if (FString Idle; FParse::Value(*Params, TEXT("bridgeidle="), Idle)) {
+			Rest.ReplaceInline(*(TEXT("-bridgeidle=") + Idle), TEXT(""));
+		}
+
+		FMirrorBridge::Start([this, Rest](const FMirrorBridgeJob& Job, const TFunction<void(const FString&, bool)>& OnReflected) {
+			const FString Pinned = Job.Build.IsEmpty() ? FString() : FString::Printf(TEXT(" -build=%s"), *Job.Build);
+
+			for (const FString& One : Job.Paths) {
+				UE_LOG(LogReflectImport, Display, TEXT("===== Mirror sent %s"), *One);
+
+				const bool bReflected = Main(FString::Printf(TEXT("%s -path=\"%s\"%s"), *Rest, *One, *Pinned)) == 0;
+
+				/* Everything an import made is saved by now, and anything a later one needs is loaded back */
+				CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+
+				OnReflected(One, bReflected);
+			}
+		}, true);
+
+		UE_LOG(LogReflectImport, Display, TEXT("waiting for Mirror to send assets%s"),
+			IdleLimit > 0.0 ? *FString::Printf(TEXT(", for up to %.0f seconds at a time"), IdleLimit) : TEXT(""));
+
+		double LastTime = FPlatformTime::Seconds();
+
+		while (!IsEngineExitRequested()) {
+			const double Now = FPlatformTime::Seconds();
+			const float Delta = static_cast<float>(Now - LastTime);
+			LastTime = Now;
+
+			/* No engine loop is running to do either of these */
+			FHttpModule::Get().GetHttpManager().Tick(Delta);
+			FMirrorBridge::Tick(Delta);
+
+			if (IdleLimit > 0.0 && FMirrorBridge::SecondsIdle() > IdleLimit) break;
+
+			FPlatformProcess::Sleep(0.01f);
+		}
+
+		/* What the last asset said is still on its way */
+		for (int32 Flushes = 0; Flushes < 50; Flushes++) {
+			FHttpModule::Get().GetHttpManager().Tick(0.01f);
+			FPlatformProcess::Sleep(0.01f);
+		}
+
+		FMirrorBridge::Stop();
+
+		UE_LOG(LogReflectImport, Display, TEXT("stopped serving Mirror"));
+
+		return 0;
 	}
 
 	/* Many assets in one session, one cloud path per line of a file: -pathlist=<file>. Each is
@@ -546,44 +430,6 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 		return Failed > 0 ? 1 : 0;
 	}
 
-	/* Loads a skeletal mesh already in the project, the way a fresh editor session does, and says
-	 * what it can be sampled with: -meshcheck=/Mount/Path/Mesh */
-	if (FString Checked; FParse::Value(*Params, TEXT("meshcheck="), Checked) && !Checked.IsEmpty()) {
-		if (!Checked.Contains(TEXT("."))) Checked += TEXT(".") + FPackageName::GetShortName(Checked);
-		USkeletalMesh* Mesh = LoadObject<USkeletalMesh>(nullptr, *Checked);
-		if (Mesh == nullptr) {
-			UE_LOG(LogReflectImport, Error, TEXT("there is no skeletal mesh at \"%s\""), *Checked);
-			return 1;
-		}
-		ReportSkeletalMeshSampling(Mesh);
-
-		/* -samplingprobe: uniform sampling switched on for every LOD in memory and the sampling data
-		 * rebuilt the way an import rebuilds it, to see the samplers come out covering the triangles.
-		 * Nothing is saved. */
-		if (FParse::Param(*Params, TEXT("samplingprobe"))) {
-			for (int32 Lod = 0; Lod < Mesh->GetLODNum(); ++Lod) {
-				if (FSkeletalMeshLODInfo* Info = Mesh->GetLODInfo(Lod)) Info->bSupportUniformlyDistributedSampling = true;
-			}
-			TSkeletalMeshData::RebuildSamplingData(Mesh);
-			ReportSkeletalMeshSampling(Mesh);
-		}
-
-		/* -rebuildprobe: a LOD build setting changed on every LOD, so the editor builds each LOD
-		 * again from its import data, the way editing a LOD setting does, and what came out is
-		 * reported. Nothing is saved. */
-		if (FParse::Param(*Params, TEXT("rebuildprobe"))) {
-			for (int32 Lod = 0; Lod < Mesh->GetLODNum(); ++Lod) {
-				if (FSkeletalMeshLODInfo* Info = Mesh->GetLODInfo(Lod)) Info->BuildSettings.bUseHighPrecisionTangentBasis = !Info->BuildSettings.bUseHighPrecisionTangentBasis;
-			}
-			UE_LOG(LogReflectImport, Display, TEXT("rebuild probe: LOD build settings changed, rebuilding %s from its import data"), *Mesh->GetName());
-			Mesh->Build();
-			TArray<USkinnedAsset*> Building{Mesh};
-			FSkinnedAssetCompilingManager::Get().FinishCompilation(Building);
-			ReportSkeletalMeshSampling(Mesh);
-		}
-		return 0;
-	}
-
 	/* Runs a Niagara system already in the project for a while with nothing drawing it, and says
 	 * what each CPU emitter's particles hold, attribute by attribute: the mean, least and most of
 	 * each component. For telling a particle drawn black because of its material from one drawn
@@ -600,8 +446,50 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 			return 1;
 		}
 
+		/* Only the emitters named, for a picture of one effect among many: -probeemitters=Ring,Flare.
+		 * The others are switched off in memory only; nothing is saved. */
+		if (FString Only; FParse::Value(*Params, TEXT("probeemitters="), Only, false) && !Only.IsEmpty()) {
+			TArray<FString> Kept;
+			Only.ParseIntoArray(Kept, TEXT(","));
+			for (FNiagaraEmitterHandle& Handle : System->GetEmitterHandles()) {
+				if (!Kept.Contains(Handle.GetName().ToString())) Handle.SetIsEnabled(false, *System, false);
+			}
+		}
+
 		System->RequestCompile(false);
 		System->WaitForCompilationComplete(true, false);
+
+		/* A GPU emitter is only ready once its compute shader is, and those compile through the
+		 * shader compiler rather than with the scripts */
+		GShaderCompilingManager->FinishAllCompilation();
+		FAssetCompilingManager::Get().FinishAllCompilation();
+
+		/* Said emitter by emitter, since the system only says whether all of them are */
+		if (!System->IsReadyToRun()) {
+			for (const FNiagaraEmitterHandle& Handle : System->GetEmitterHandles()) {
+				if (!Handle.GetIsEnabled()) continue;
+
+				const FVersionedNiagaraEmitterData* Data = Handle.GetEmitterData();
+				UE_LOG(LogReflectImport, Warning, TEXT("  %s: ready %d"), *Handle.GetName().ToString(),
+					Data != nullptr && Data->IsReadyToRun() ? 1 : 0);
+
+				if (Data == nullptr) continue;
+
+				TArray<UNiagaraScript*> Scripts;
+				Data->GetScripts(Scripts, false);
+				for (UNiagaraScript* Script : Scripts) {
+					if (Script == nullptr) continue;
+					UE_LOG(LogReflectImport, Warning, TEXT("    %s: ready %d, vm valid %d"), *Script->GetName(),
+						Script->IsReadyToRun(Data->SimTarget) ? 1 : 0, Script->GetVMExecutableData().IsValid() ? 1 : 0);
+				}
+			}
+
+			for (UNiagaraScript* Script : { System->GetSystemSpawnScript(), System->GetSystemUpdateScript() }) {
+				if (Script == nullptr) continue;
+				UE_LOG(LogReflectImport, Warning, TEXT("  system %s: ready %d, vm valid %d"), *Script->GetName(),
+					Script->IsReadyToRun(ENiagaraSimTarget::CPUSim) ? 1 : 0, Script->GetVMExecutableData().IsValid() ? 1 : 0);
+			}
+		}
 
 		float Seconds = 2.0f;
 		FParse::Value(*Params, TEXT("probeseconds="), Seconds);
@@ -623,7 +511,11 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 		};
 
 		/* Needs -AllowCommandletRendering: a component isn't made at all where nothing can render */
-		UNiagaraComponent* Component = UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, System, FVector::ZeroVector, FRotator::ZeroRotator, FVector(1.0f), false, false, ENCPoolMethod::None, false);
+		/* Turned about Z, for what follows the component's rotation and what keeps the world's: -probeyaw=90 */
+		float Yaw = 0.0f;
+		FParse::Value(*Params, TEXT("probeyaw="), Yaw);
+
+		UNiagaraComponent* Component = UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, System, FVector::ZeroVector, FRotator(0.0f, Yaw, 0.0f), FVector(1.0f), false, false, ENCPoolMethod::None, false);
 		if (Component == nullptr) {
 			UE_LOG(LogReflectImport, Error, TEXT("\"%s\" could not be spawned (pass -AllowCommandletRendering)"), *Probed);
 			return 1;
@@ -744,9 +636,13 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 			GShaderCompilingManager->FinishAllCompilation();
 			FAssetCompilingManager::Get().FinishAllCompilation();
 
+			/* How far away and how high the cameras stand: -probedistance=150 -probeheight=0 */
+			float Distance = 450.0f, Height = 100.0f;
+			FParse::Value(*Params, TEXT("probedistance="), Distance);
+			FParse::Value(*Params, TEXT("probeheight="), Height);
 			const TPair<const TCHAR*, FTransform> Views[] = {
-				{ TEXT("front"), FTransform(FRotator(0, 0, 0), FVector(-450, 0, 100)) },
-				{ TEXT("side"), FTransform(FRotator(0, -90, 0), FVector(0, 450, 100)) },
+				{ TEXT("front"), FTransform(FRotator(0, 0, 0), FVector(-Distance, 0, Height)) },
+				{ TEXT("side"), FTransform(FRotator(0, -90, 0), FVector(0, Distance, Height)) },
 			};
 
 			/* Taken at -probeseconds, then at each later time in -probelater=4,6,9 */
@@ -791,6 +687,8 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 	}
 
 	if (int32 Checked = 0; RunMetaSoundCheck(Params, Checked)) return Checked;
+	if (int32 Checked = 0; RunReferenceCheck(Params, Checked)) return Checked;
+	if (int32 Checked = 0; RunAnimProbe(Params, Checked)) return Checked;
 
 	/* Compiles a Niagara system already in the project and says what the compile said, without
 	 * importing or saving anything: -compilecheck=/Mount/Path/System */
@@ -837,6 +735,8 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 
 		UE_LOG(LogReflectImport, Display, TEXT("\"%s\" lands at \"%s\", under %s"), *Path, *Lands, *Under);
 	}
+
+	GSavedThisImport.Reset();
 
 	FImportIssues::Begin();
 	ON_SCOPE_EXIT {
@@ -1037,17 +937,6 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 		UE_LOG(LogReflectImport, Display, TEXT("%d graph(s), %d node(s), %d pin(s), %d link(s)"),
 			Graphs, Nodes, Pins, Links);
 
-		if (FString Dumped; FParse::Value(*Params, TEXT("graphdump="), Dumped) && !Dumped.IsEmpty()) {
-			IFileManager::Get().MakeDirectory(*Dumped, true);
-
-			for (UObject* Object : Held) {
-				/* Not the copies the compiler works on, which nobody opens */
-				if (const UEdGraph* Graph = Cast<UEdGraph>(Object); Graph != nullptr && Graph->Nodes.Num() > 0 && !Graph->HasAnyFlags(RF_Transient)) {
-					DumpGraph(Graph, Dumped);
-				}
-			}
-		}
-
 		/* The same again over every node in the package rather than only the ones a graph lists, so
 		 * a node a graph forgot shows up as the difference between the two */
 		int32 Loose = 0;
@@ -1081,6 +970,11 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 
 	SaveDirtyPackages();
 
+	/* Each reference the saved packages hold, against where the redirects say it should point */
+	if (Params.Contains(TEXT("-refcheck"))) {
+		ReportPackageReferences(GSavedThisImport);
+	}
+
 	/* A Niagara system has compiled by now (saving one waits for it), so what that said is here to read */
 	if (Package != nullptr) {
 		TArray<UObject*> Held;
@@ -1089,9 +983,6 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 		for (UObject* Object : Held) {
 			if (UNiagaraSystem* System = Cast<UNiagaraSystem>(Object)) {
 				ReportNiagaraCompile(System);
-			}
-			if (const USkeletalMesh* Mesh = Cast<USkeletalMesh>(Object)) {
-				ReportSkeletalMeshSampling(Mesh);
 			}
 		}
 	}

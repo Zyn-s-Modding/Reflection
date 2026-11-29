@@ -4,6 +4,12 @@
 #include "Misc/Parse.h"
 
 #if REFLECTION_METASOUND_EDITOR_GRAPH
+#include "Async/TaskGraphInterfaces.h"
+#include "AudioDevice.h"
+#include "AudioDeviceManager.h"
+#include "Engine/Engine.h"
+#include "Containers/Ticker.h"
+#include "ContentStreaming.h"
 #include "HAL/PlatformProcess.h"
 #include "Importers/Types/Audio/MetaSoundEditorGraph.h"
 #include "MetasoundAssetBase.h"
@@ -22,6 +28,52 @@ namespace {
 	FString ClassTypeName(const EMetasoundFrontendClassType Type) {
 		const UEnum* Enum = StaticEnum<EMetasoundFrontendClassType>();
 		return Enum != nullptr ? Enum->GetNameStringByValue(static_cast<int64>(Type)) : FString::FromInt(static_cast<int32>(Type));
+	}
+
+	/* Every wire of a MetaSound's root graph by node class and pin name, then every literal set on a pin */
+	void DumpMetaSoundGraph(UObject* MetaSound) {
+		FMetasoundAssetBase* Asset = Metasound::IMetasoundUObjectRegistry::Get().GetObjectAsAssetBase(MetaSound);
+		if (Asset == nullptr) return;
+		const FMetasoundFrontendDocument& Document = Asset->GetDocumentChecked();
+		const FMetasoundFrontendGraph& Graph = Document.RootGraph.Graph;
+
+		TMap<FGuid, const FMetasoundFrontendClass*> Classes;
+		for (const FMetasoundFrontendClass& Class : Document.Dependencies) Classes.Add(Class.ID, &Class);
+		TMap<FGuid, const FMetasoundFrontendNode*> Nodes;
+		for (const FMetasoundFrontendNode& Node : Graph.Nodes) Nodes.Add(Node.GetID(), &Node);
+		TMap<FGuid, FString> Variables;
+		for (const FMetasoundFrontendVariable& Variable : Graph.Variables) {
+			Variables.Add(Variable.VariableNodeID, Variable.Name.ToString());
+			Variables.Add(Variable.MutatorNodeID, Variable.Name.ToString());
+			for (const FGuid& Id : Variable.AccessorNodeIDs) Variables.Add(Id, Variable.Name.ToString());
+			for (const FGuid& Id : Variable.DeferredAccessorNodeIDs) Variables.Add(Id, Variable.Name.ToString());
+		}
+
+		auto Label = [&](const FGuid& Id) {
+			const FMetasoundFrontendNode* const* Node = Nodes.Find(Id);
+			if (Node == nullptr) return FString::Printf(TEXT("<missing %s>"), *Id.ToString().Left(8));
+			const FMetasoundFrontendClass* const* Class = Classes.Find((*Node)->ClassID);
+			FString Text = Class != nullptr ? FString::Printf(TEXT("%s v%s"), *(*Class)->Metadata.GetClassName().ToString(), *(*Class)->Metadata.GetVersion().ToString()) : TEXT("<no class>");
+			if (const FString* Variable = Variables.Find(Id)) Text += TEXT(" [") + *Variable + TEXT("]");
+			return Text + TEXT("#") + Id.ToString().Left(4);
+		};
+		auto Pin = [&](const FGuid& NodeId, const FGuid& VertexId, const bool bInput) {
+			const FMetasoundFrontendNode* const* Node = Nodes.Find(NodeId);
+			if (Node == nullptr) return FString(TEXT("?"));
+			const TArray<FMetasoundFrontendVertex>& Vertices = bInput ? (*Node)->Interface.Inputs : (*Node)->Interface.Outputs;
+			const FMetasoundFrontendVertex* Vertex = Vertices.FindByPredicate([&VertexId](const FMetasoundFrontendVertex& V) { return V.VertexID == VertexId; });
+			return Vertex != nullptr ? Vertex->Name.ToString() : FString::Printf(TEXT("<no pin %s>"), *VertexId.ToString().Left(8));
+		};
+
+		for (const FMetasoundFrontendEdge& Edge : Graph.Edges) {
+			UE_LOG(LogReflectMetaSound, Display, TEXT("wire %s.%s -> %s.%s"), *Label(Edge.FromNodeID), *Pin(Edge.FromNodeID, Edge.FromVertexID, false),
+				*Label(Edge.ToNodeID), *Pin(Edge.ToNodeID, Edge.ToVertexID, true));
+		}
+		for (const FMetasoundFrontendNode& Node : Graph.Nodes) {
+			for (const FMetasoundFrontendVertexLiteral& Literal : Node.InputLiterals) {
+				UE_LOG(LogReflectMetaSound, Display, TEXT("literal %s.%s = %s"), *Label(Node.GetID()), *Pin(Node.GetID(), Literal.VertexID, true), *Literal.Value.ToString());
+			}
+		}
 	}
 
 	/* What a MetaSound's document holds, and the same for every MetaSound it uses */
@@ -66,6 +118,20 @@ namespace {
 			Graph.Nodes.Num(), *FString::Join(KindText, TEXT(", ")), Unknown > 0 ? *FString::Printf(TEXT(", %d with no class"), Unknown) : TEXT(""),
 			Placed, Graph.Edges.Num(), Graph.Variables.Num(), *FString::Join(Interfaces, TEXT(", ")));
 
+		/* What its inputs start as: a sound that never arrives here never plays */
+		UE_LOG(LogReflectMetaSound, Display, TEXT("%*s  preset %s"), Depth * 2, TEXT(""), Document.RootGraph.PresetOptions.bIsPreset ? TEXT("yes") : TEXT("no"));
+		for (const FMetasoundFrontendClassInput& Input : Document.RootGraph.Interface.Inputs) {
+			UE_LOG(LogReflectMetaSound, Display, TEXT("%*s  input %s (%s) = %s"), Depth * 2, TEXT(""), *Input.Name.ToString(), *Input.TypeName.ToString(), *Input.DefaultLiteral.ToString());
+		}
+
+		/* The objects a cooked game loads to find the MetaSounds this one uses by key: one that is
+		 * None here is never loaded, and the node standing for it cannot be built */
+		if (const FProperty* Objects = MetaSound->GetClass()->FindPropertyByName(TEXT("ReferencedAssetClassObjects"))) {
+			FString Text;
+			Objects->ExportTextItem_InContainer(Text, MetaSound, nullptr, nullptr, PPF_None);
+			UE_LOG(LogReflectMetaSound, Display, TEXT("%*s  uses by object: %s"), Depth * 2, TEXT(""), *Text);
+		}
+
 		TArray<FString> Keys;
 		for (const FString& Key : Asset->GetReferencedAssetClassKeys()) Keys.Add(Key);
 		if (Keys.Num() > 0) UE_LOG(LogReflectMetaSound, Display, TEXT("%*s  uses by key: %s"), Depth * 2, TEXT(""), *FString::Join(Keys, TEXT(", ")));
@@ -73,6 +139,14 @@ namespace {
 		for (FMetasoundAssetBase* Reference : Asset->GetReferencedAssets()) {
 			if (Reference != nullptr) ReportMetaSound(Reference->GetOwningAsset(), Seen, Depth + 1);
 		}
+	}
+
+	/* What the engine loop would do between audio callbacks: run what was queued for the game
+	 * thread (finished reads land there) and tick the streaming manager that hands out chunks */
+	void TickGameThread(const float DeltaSeconds) {
+		FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+		FTSTicker::GetCoreTicker().Tick(DeltaSeconds);
+		IStreamingManager::Get().Tick(DeltaSeconds);
 	}
 
 	/* Plays a MetaSound source into a buffer for a while and says how loud it came out, second by
@@ -93,8 +167,17 @@ namespace {
 		UE_LOG(LogReflectMetaSound, Display, TEXT("registered %s (%s): runtime graph %s"), *Source->GetName(),
 			bCooked ? TEXT("as a cooked game would, no auto-update") : TEXT("as the editor does"), bHasGraph ? TEXT("built") : TEXT("missing"));
 
+		/* Waves are decoded in the format the audio device asks for, and a commandlet starts none */
+		FAudioDeviceHandle Device;
+		if (FAudioDeviceManager::Initialize()) {
+			FAudioDeviceManager* Manager = FAudioDeviceManager::Get();
+			if (!Manager->GetMainAudioDeviceHandle().IsValid()) Manager->CreateMainAudioDevice();
+			Device = Manager->GetMainAudioDeviceHandle();
+		}
+		UE_LOG(LogReflectMetaSound, Display, TEXT("audio device: %s"), Device.IsValid() ? TEXT("started") : TEXT("none"));
+
 		FSoundGeneratorInitParams Init;
-		Init.AudioDeviceID = 0;
+		Init.AudioDeviceID = Device.IsValid() ? Device.GetDeviceID() : 0;
 		Init.SampleRate = 48000.0f;
 		Init.NumChannels = FMath::Max(1, Source->NumChannels);
 		Init.NumFramesPerCallback = 512;
@@ -104,8 +187,40 @@ namespace {
 
 		TArray<FAudioParameter> Defaults;
 		static_cast<USoundBase*>(Source)->GetAllDefaultParameters(Defaults);
+
+		/* -setbool=Name=true|false and -setfloat=Name=1.5, to try an input other than its default */
+		FString Set;
+		if (FParse::Value(FCommandLine::Get(), TEXT("setbool="), Set, false)) {
+			FString Name, Value;
+			if (Set.Split(TEXT("="), &Name, &Value)) {
+				Defaults.RemoveAll([&Name](const FAudioParameter& P) { return P.ParamName == FName(*Name); });
+				Defaults.Add(FAudioParameter(*Name, Value.ToBool()));
+				UE_LOG(LogReflectMetaSound, Display, TEXT("input %s set to %s"), *Name, Value.ToBool() ? TEXT("true") : TEXT("false"));
+			}
+		}
+		/* -setwaves=Name=/Path/Wave, for a wave array input */
+		if (FParse::Value(FCommandLine::Get(), TEXT("setwaves="), Set, false)) {
+			FString Name, Value;
+			if (Set.Split(TEXT("="), &Name, &Value)) {
+				UObject* Wave = LoadObject<UObject>(nullptr, *Value);
+				TArray<UObject*> Waves;
+				if (Wave != nullptr) Waves.Add(Wave);
+				Defaults.RemoveAll([&Name](const FAudioParameter& P) { return P.ParamName == FName(*Name); });
+				Defaults.Add(FAudioParameter(*Name, Waves));
+				UE_LOG(LogReflectMetaSound, Display, TEXT("input %s set to [%s]"), *Name, Wave != nullptr ? *Wave->GetPathName() : TEXT("missing"));
+			}
+		}
+		if (FParse::Value(FCommandLine::Get(), TEXT("setfloat="), Set, false)) {
+			FString Name, Value;
+			if (Set.Split(TEXT("="), &Name, &Value)) {
+				Defaults.RemoveAll([&Name](const FAudioParameter& P) { return P.ParamName == FName(*Name); });
+				Defaults.Add(FAudioParameter(*Name, FCString::Atof(*Value)));
+				UE_LOG(LogReflectMetaSound, Display, TEXT("input %s set to %s"), *Name, *Value);
+			}
+		}
 		Source->InitParameters(Defaults, NAME_None);
 
+		for (const FAudioParameter& P : Defaults) UE_LOG(LogReflectMetaSound, Verbose, TEXT("param %s"), *P.ParamName.ToString());
 		ISoundGeneratorPtr Generator = Source->CreateSoundGenerator(Init, MoveTemp(Defaults));
 		if (!Generator.IsValid()) {
 			UE_LOG(LogReflectMetaSound, Error, TEXT("no sound generator: nothing for it to play"));
@@ -124,6 +239,7 @@ namespace {
 		const FDelegateHandle Handle = Built->AddGraphSetCallback(FOnSetGraph::FDelegate::CreateLambda([&bBuilt]() { bBuilt = true; }));
 		for (int32 Wait = 0; Wait < 1000 && !bBuilt; ++Wait) {
 			FPlatformProcess::Sleep(0.01f);
+			TickGameThread(0.01f);
 			if (!bBuilt) Generator->GetNextBuffer(Buffer.GetData(), Samples, true);
 		}
 		Built->RemoveGraphSetCallback(Handle);
@@ -142,8 +258,10 @@ namespace {
 					Squares += Sample * Sample;
 				}
 				Counted += Samples;
-				/* Decoding runs beside the render, the way a device would pace it */
+				/* Decoding runs beside the render, the way a device would pace it. Streamed audio
+				 * arrives through the game thread, which nothing else ticks in a commandlet. */
 				FPlatformProcess::Sleep(0.0005f);
+				TickGameThread(static_cast<float>(Init.NumFramesPerCallback) / Init.SampleRate);
 			}
 			const double Rms = FMath::Sqrt(Squares / FMath::Max<int64>(1, Counted));
 			if (Peak > 1e-4) Loud++;
@@ -179,6 +297,12 @@ bool RunMetaSoundCheck(const FString& Params, int32& OutResult) {
 	{
 		TSet<const UObject*> Seen;
 		ReportMetaSound(MetaSound, Seen, 0);
+	}
+
+	/* -dumpgraph=/Mount/Path/MetaSound: the wires and literals of that one, which may be one it uses */
+	if (FString Dumped; FParse::Value(*Params, TEXT("dumpgraph="), Dumped) && !Dumped.IsEmpty()) {
+		if (!Dumped.Contains(TEXT("."))) Dumped += TEXT(".") + FPackageName::GetShortName(Dumped);
+		DumpMetaSoundGraph(LoadObject<UObject>(nullptr, *Dumped));
 	}
 
 	if (FParse::Param(*Params, TEXT("rawinitgraph"))) {

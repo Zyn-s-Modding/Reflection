@@ -26,6 +26,11 @@ private:
 	 * have it. Null when the export names none, or when the one it names could not be reached. */
 	USkeleton* ResolveSkeleton();
 
+	/* Points an additive sequence the cook left naming no base at the one the Cloud rebuilt its keys
+	 * over, bringing that in the way any reference is. Where there is none to be had, the sequence is
+	 * put against the bind pose instead. Either way the engine then takes off what the Cloud put on. */
+	void AssignAdditiveBase(UAnimSequence* AnimSequence, const TSharedPtr<FJsonObject>& Payload);
+
 	/* Writes the Cloud's tracks in as the sequence's animation data, one track a bone. Returns how
 	 * many were written, which is not the number sent: a track naming a bone this skeleton hasn't
 	 * got is nothing the sequence can play. */

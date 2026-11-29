@@ -76,6 +76,49 @@ namespace {
 		return true;
 	}
 
+	/* A node keeps its own copy of its class's pins. When the class is moved to another version,
+	 * the node gets that version's pins: the ones it shares keep their IDs (wires and literals
+	 * name them), the ones only the old version had are dropped with their literals, and the ones
+	 * only the new version has are added. A pin left over from a newer engine can be of a type
+	 * this one has never registered, and building the graph stops at it. */
+	template<typename ClassVertex>
+	void ConformNodeVertices(TArray<FMetasoundFrontendVertex>& Vertices, const TArray<ClassVertex>& Available, const FGuid& NodeId, const TCHAR* Side) {
+		TArray<FMetasoundFrontendVertex> Conformed;
+		Conformed.Reserve(Available.Num());
+		for (const ClassVertex& Pin : Available) {
+			const FMetasoundFrontendVertex* Existing = Vertices.FindByPredicate([&Pin](const FMetasoundFrontendVertex& Vertex) {
+				return Vertex.Name == Pin.Name && Vertex.TypeName == Pin.TypeName;
+			});
+			FMetasoundFrontendVertex Vertex;
+			Vertex.Name = Pin.Name;
+			Vertex.TypeName = Pin.TypeName;
+			Vertex.VertexID = Existing != nullptr ? Existing->VertexID
+				: FGuid::NewDeterministicGuid(NodeId.ToString() + Side + Pin.Name.ToString());
+			Conformed.Add(MoveTemp(Vertex));
+		}
+		Vertices = MoveTemp(Conformed);
+	}
+
+	void ConformNodesToClass(FMetasoundFrontendGraph& Graph, const FGuid& ClassId, const FMetasoundFrontendClassInterface& Interface) {
+		for (FMetasoundFrontendNode& Node : Graph.Nodes) {
+			if (Node.ClassID != ClassId) continue;
+			ConformNodeVertices(Node.Interface.Inputs, Interface.Inputs, Node.GetID(), TEXT("/In/"));
+			ConformNodeVertices(Node.Interface.Outputs, Interface.Outputs, Node.GetID(), TEXT("/Out/"));
+			Node.InputLiterals.RemoveAll([&Node](const FMetasoundFrontendVertexLiteral& Literal) {
+				return !Node.Interface.Inputs.ContainsByPredicate([&Literal](const FMetasoundFrontendVertex& Vertex) { return Vertex.VertexID == Literal.VertexID; });
+			});
+
+			/* A wire to a pin the node no longer has would point at nothing */
+			auto Has = [](const TArray<FMetasoundFrontendVertex>& Vertices, const FGuid& Id) {
+				return Vertices.ContainsByPredicate([&Id](const FMetasoundFrontendVertex& Vertex) { return Vertex.VertexID == Id; });
+			};
+			Graph.Edges.RemoveAll([&Node, &Has](const FMetasoundFrontendEdge& Edge) {
+				return (Edge.ToNodeID == Node.GetID() && !Has(Node.Interface.Inputs, Edge.ToVertexID))
+					|| (Edge.FromNodeID == Node.GetID() && !Has(Node.Interface.Outputs, Edge.FromVertexID));
+			});
+		}
+	}
+
 	void RepairMetaSoundDocument(FMetasoundFrontendDocument& Document) {
 		using namespace Metasound::Frontend;
 		Document.RootGraph.Metadata.SetType(EMetasoundFrontendClassType::Graph);
@@ -96,7 +139,17 @@ namespace {
 
 			const FMetasoundFrontendVersionNumber Version = Metadata.GetVersion();
 			TArray<FMetasoundFrontendClass> Classes = ISearchEngine::Get().FindClassesWithName(Metadata.GetClassName(), false);
-			if (Classes.ContainsByPredicate([&Version](const FMetasoundFrontendClass& Found) { return Found.Metadata.GetVersion() == Version; })) continue;
+
+			/* Already a version this engine has. Its nodes can still carry pins of another version,
+			 * left by an import from before nodes were brought in line with their class. */
+			if (const FMetasoundFrontendClass* Same = Classes.FindByPredicate([&Version, &Metadata](const FMetasoundFrontendClass& Found) {
+				return Found.Metadata.GetVersion() == Version && Found.Metadata.GetType() == Metadata.GetType();
+			})) {
+				Dependency.Interface = Same->Interface;
+				ConformNodesToClass(Document.RootGraph.Graph, Dependency.ID, Same->Interface);
+				for (FMetasoundFrontendGraphClass& Subgraph : Document.Subgraphs) ConformNodesToClass(Subgraph.Graph, Dependency.ID, Same->Interface);
+				continue;
+			}
 			Classes.Sort([](const FMetasoundFrontendClass& A, const FMetasoundFrontendClass& B) {
 				return B.Metadata.GetVersion() < A.Metadata.GetVersion();
 			});
@@ -109,6 +162,8 @@ namespace {
 
 				Metadata.SetVersion(Found.Metadata.GetVersion());
 				Dependency.Interface = Found.Interface;
+				ConformNodesToClass(Document.RootGraph.Graph, Dependency.ID, Found.Interface);
+				for (FMetasoundFrontendGraphClass& Subgraph : Document.Subgraphs) ConformNodesToClass(Subgraph.Graph, Dependency.ID, Found.Interface);
 				break;
 			}
 		}
@@ -173,6 +228,12 @@ namespace {
 #endif
 	};
 }
+
+#if REFLECTION_METASOUND_REGISTRY
+void RepairImportedMetaSoundDocument(FMetasoundFrontendDocument& Document) {
+	RepairMetaSoundDocument(Document);
+}
+#endif
 
 REGISTER_IMPORTER(IMetaSoundImporter, (TArray<FString>{
 	TEXT("MetaSoundSource"), TEXT("MetaSoundPatch")

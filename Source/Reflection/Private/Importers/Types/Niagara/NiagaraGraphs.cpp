@@ -12,6 +12,7 @@
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraphPin.h"
 
+#include "NiagaraConstants.h"
 #include "NiagaraGraph.h"
 #include "NiagaraParameterCollection.h"
 #include "NiagaraDataInterfaceCurveBase.h"
@@ -1245,6 +1246,113 @@ void FNiagaraGraphs::Rebuild(FUObjectExportContainer* Container, UPackage* Packa
 	}
 
 #if UE5_4_BEYOND && WITH_EDITORONLY_DATA
+	/* A variable read or written as "StackContext.X", said in the namespace its stack means by it.
+	 *
+	 * The stack-context namespace stands for whatever the script it runs in is about: particle
+	 * attributes in particle scripts, the emitter's own values in emitter scripts. This engine
+	 * resolves the name when it reads or writes the variable, but when a spawn script decides which
+	 * attributes start at their defaults it looks at the name as written, and only takes those
+	 * already in the attribute namespace. An attribute that particle update only ever reads as
+	 * StackContext.X then starts at zero rather than at the default its get node holds, and what is
+	 * built from it goes wrong with it (rotating a vector by a zero quaternion leaves nothing).
+	 * The game's engine starts it at the default. Said in the namespace it resolves to, it means the
+	 * same everywhere else and starts at its default here too.
+	 *
+	 * The namespace comes from the outputs the node leads to, and all of them have to agree. A
+	 * simulation stage can be about a data interface rather than the particles, so a node leading to
+	 * one is left as written. */
+	{
+		const FString StackContextPrefix = FNiagaraConstants::StackContextNamespaceString + TEXT(".");
+
+		auto NamespaceFor = [](const ENiagaraScriptUsage Usage) -> const TCHAR* {
+			switch (Usage) {
+			case ENiagaraScriptUsage::ParticleSpawnScript:
+			case ENiagaraScriptUsage::ParticleSpawnScriptInterpolated:
+			case ENiagaraScriptUsage::ParticleUpdateScript:
+			case ENiagaraScriptUsage::ParticleEventScript:
+				return PARAM_MAP_ATTRIBUTE_STR;
+			case ENiagaraScriptUsage::EmitterSpawnScript:
+			case ENiagaraScriptUsage::EmitterUpdateScript:
+				return PARAM_MAP_EMITTER_STR;
+			case ENiagaraScriptUsage::SystemSpawnScript:
+			case ENiagaraScriptUsage::SystemUpdateScript:
+				return PARAM_MAP_SYSTEM_STR;
+			default:
+				return nullptr;
+			}
+		};
+
+		/* The one namespace every output this node leads to means by the stack context, or none */
+		auto NamespaceReached = [&](const UEdGraphNode* From) -> const TCHAR* {
+			TArray<const UEdGraphNode*> Pending = { From };
+			TSet<const UEdGraphNode*> Seen = { From };
+			const TCHAR* Agreed = nullptr;
+			bool bAny = false;
+
+			while (Pending.Num() > 0) {
+				const UEdGraphNode* Node = Pending.Pop(false);
+
+				if (const UNiagaraNodeOutput* Output = Cast<UNiagaraNodeOutput>(Node)) {
+					const TCHAR* Namespace = NamespaceFor(Output->GetUsage());
+					if (Namespace == nullptr || (bAny && FCString::Strcmp(Namespace, Agreed) != 0)) return nullptr;
+					Agreed = Namespace;
+					bAny = true;
+					continue;
+				}
+
+				for (const UEdGraphPin* Pin : Node->Pins) {
+					if (Pin == nullptr || Pin->Direction != EGPD_Output) continue;
+
+					for (const UEdGraphPin* To : Pin->LinkedTo) {
+						if (const UEdGraphNode* Next = To != nullptr ? To->GetOwningNodeUnchecked() : nullptr; Next != nullptr && !Seen.Contains(Next)) {
+							Seen.Add(Next);
+							Pending.Add(Next);
+						}
+					}
+				}
+			}
+
+			return bAny ? Agreed : nullptr;
+		};
+
+		int32 Renamed = 0;
+		TSet<UNiagaraGraph*> Touched;
+
+		for (FUObjectExport* Export : Container->Exports) {
+			UNiagaraNode* Node = Cast<UNiagaraNode>(Export->Object);
+			if (Node == nullptr) continue;
+
+			TArray<UEdGraphPin*> InContext;
+			for (UEdGraphPin* Pin : Node->Pins) {
+				if (Pin != nullptr && Pin->PinName.ToString().StartsWith(StackContextPrefix)) InContext.Add(Pin);
+			}
+			if (InContext.IsEmpty()) continue;
+
+			const TCHAR* Namespace = NamespaceReached(Node);
+			if (Namespace == nullptr) continue;
+
+			for (UEdGraphPin* Pin : InContext) {
+				const FName Said(Namespace + Pin->PinName.ToString().Mid(StackContextPrefix.Len()));
+
+				/* A node already carrying the variable by that name keeps both as they are */
+				if (Node->Pins.ContainsByPredicate([&](const UEdGraphPin* Other) {
+					return Other != nullptr && Other != Pin && Other->Direction == Pin->Direction && Other->PinName == Said;
+				})) continue;
+
+				Pin->PinName = Said;
+				Renamed++;
+			}
+
+			if (UNiagaraGraph* Graph = Cast<UNiagaraGraph>(Node->GetGraph())) Touched.Add(Graph);
+		}
+
+		for (UNiagaraGraph* Graph : Touched) Graph->NotifyGraphChanged();
+
+		if (Renamed > 0) {
+			UE_LOG(LogReflection, Display, TEXT("Said %d stack-context variable(s) in the namespace their scripts resolve them to in %s"), Renamed, *GetNameSafe(Package));
+		}
+	}
+
 	TArray<FString> TrimmedCalls;
 	TArray<FString> UnservedOutputs;
 	for (FUObjectExport* Export : Container->Exports) {

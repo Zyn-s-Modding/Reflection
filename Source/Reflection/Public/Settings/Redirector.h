@@ -119,6 +119,17 @@ struct FRRedirects {
 	static void Redirect(FString& Path, const FString& AlternatePackage = FString());
 	static void Reverse(FString& Path);
 
+	/* A reference as the game wrote it (/Mount/Folder/Asset.Asset, with a subobject after a colon,
+	 * the kind in front of it in quotes, or the cloud's spelling of a project path), turned into the
+	 * object path the same asset has here: its package put through Redirect the way an imported
+	 * asset's package is, or into the engine content folder where it is engine content the engine
+	 * hasn't got. Code (/Script/) is left where it is. "None" and nothing come back empty.
+	 *
+	 * A hard reference gets there by being resolved to the object it names. A soft one is only ever
+	 * a path, so the path itself has to be moved, or it keeps pointing at where the game kept the
+	 * asset while the asset lands somewhere else. */
+	static FString RedirectReference(const FString& Reference);
+
 	/* Every path the game could keep an asset at that would land at Path here, most likely first.
 	 *
 	 * Reverse only knows what this session redirected, so an asset imported in an earlier session

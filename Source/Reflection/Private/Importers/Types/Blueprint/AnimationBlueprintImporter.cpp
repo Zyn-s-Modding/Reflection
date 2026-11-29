@@ -2671,6 +2671,32 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 				/* Read again into the new node, since the poses and their times are the same */
 				GetObjectSerializer()->DeserializeObjectProperties(NodeProperties, ByNumber);
 
+				/* Left on the pose the cooked node chose, rather than on its first one.
+				 *
+				 * By enum, the value goes through the node's own map of entries to poses, and the
+				 * first pose is the default no entry picks: in most blends it is the one nobody
+				 * wired. By number there is no map, and nothing drives the number either, since
+				 * whatever drove the enum is what this build hasn't got. So the node is told the
+				 * pose the cook's own value maps to, which is the one the game plays until its code
+				 * says otherwise. */
+				if (const TArray<TSharedPtr<FJsonValue>>* Mapped = nullptr; NodeProperties->TryGetArrayField(TEXT("EnumToPoseIndex"), Mapped)) {
+					int32 Value = 0;
+					NodeProperties->TryGetNumberField(TEXT("ActiveEnumValue"), Value);
+
+					const FStructProperty* Inside = GetNodeStructProperty(ByNumber);
+					const FIntProperty* Chosen = Inside != nullptr && Inside->Struct != nullptr
+						? CastField<FIntProperty>(Inside->Struct->FindPropertyByName(TEXT("ActiveChildIndex")))
+						: nullptr;
+
+					if (Chosen != nullptr && Mapped->IsValidIndex(Value) && (*Mapped)[Value].IsValid()) {
+						const int32 Pose = static_cast<int32>((*Mapped)[Value]->AsNumber());
+
+						Chosen->SetPropertyValue_InContainer(Inside->ContainerPtrToValuePtr<void>(ByNumber), Pose);
+
+						UE_LOG(LogReflection, Display, TEXT("\"%s\" held %d, which picks pose %d"), *NodeExport->GetName().ToString(), Value, Pose);
+					}
+				}
+
 				FString Said = TEXT("was blended by an enum this build has not got");
 
 				if (FString Named; NodeProperties->TryGetStringField(TEXT("BoundEnum"), Named) && !Named.IsEmpty()) {

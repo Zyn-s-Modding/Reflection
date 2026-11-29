@@ -54,6 +54,130 @@ namespace {
 		return PackageFileOf(Reference.GetLongPackageName(), Held);
 	}
 
+	/* A soft reference, out of whichever way the export wrote it: an object with AssetPathName and
+	 * SubPathString, one naming an export the way a hard reference does, one with the asset path
+	 * split into its package and asset, or the path on its own as a string. Kind is what the
+	 * reference says it names, where it says. False where the value is no reference at all. */
+	bool ReadSoftReferenceValue(const TSharedRef<FJsonValue>& Value, FString& OutPath, FString& OutSubPath, FString& OutKind) {
+		OutPath.Reset();
+		OutSubPath.Reset();
+		OutKind.Reset();
+
+		if (Value->IsNull()) return true;
+
+		if (Value->Type == EJson::String) {
+			OutPath = Value->AsString();
+
+			return true;
+		}
+
+		const TSharedPtr<FJsonObject>* Fields = nullptr;
+
+		if (!Value->TryGetObject(Fields) || Fields == nullptr || !Fields->IsValid()) return false;
+
+		(*Fields)->TryGetStringField(TEXT("SubPathString"), OutSubPath);
+
+		if ((*Fields)->TryGetStringField(TEXT("AssetPathName"), OutPath)) return true;
+
+		/* The asset path as the two names it is kept as since 5.1, written out or as one string */
+		if (const TSharedPtr<FJsonValue> Asset = (*Fields)->TryGetField(TEXT("AssetPath")); Asset.IsValid()) {
+			if (Asset->TryGetString(OutPath)) return true;
+
+			const TSharedPtr<FJsonObject>* Named = nullptr;
+			FString Package;
+			FString Name;
+
+			if (Asset->TryGetObject(Named) && (*Named)->TryGetStringField(TEXT("PackageName"), Package) && (*Named)->TryGetStringField(TEXT("AssetName"), Name)) {
+				OutPath = Package.IsEmpty() || Package == TEXT("None") ? FString() : Package + TEXT(".") + Name;
+
+				return true;
+			}
+		}
+
+		/* Named the way every other reference is named, rather than written as a path */
+		FString Named;
+		FString Where;
+
+		if (!(*Fields)->TryGetStringField(TEXT("ObjectName"), Named) || !(*Fields)->TryGetStringField(TEXT("ObjectPath"), Where)) return false;
+
+		if (Named.Split(TEXT("'"), &OutKind, &Named)) {
+			Named.Split(TEXT("'"), &Named, nullptr, ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+		}
+
+		/* The package, which is the path as far as the export it names */
+		Where.Split(TEXT("."), &Where, nullptr);
+
+		/* Inside is inside, however it is spelled: what follows the asset is a subobject of it */
+		Named = Named.Replace(TEXT("."), TEXT(":"));
+
+		if (FString Asset, Inner; Named.Split(TEXT(":"), &Asset, &Inner)) {
+			Named = Asset;
+
+			if (OutSubPath.IsEmpty()) OutSubPath = Inner.Replace(TEXT(":"), TEXT("."));
+		}
+
+		if (!Named.IsEmpty() && !Where.IsEmpty()) OutPath = Where + TEXT(".") + Named;
+
+		return true;
+	}
+
+	/* Where a soft reference the game wrote points in this project, and the asset brought in where
+	 * it isn't here yet.
+	 *
+	 * The asset lands where the redirects put it, so the path is put through them the same way. An
+	 * asset that has to be fetched is asked for by the path the game keeps it at, and the reference
+	 * is pointed at whatever came back, which is where it really landed. */
+	FSoftObjectPath PlaceSoftReference(const FString& InPath, const FString& InSubPath, const FString& Kind) {
+		FString Path = InPath;
+		FString SubPath = InSubPath;
+
+		/* A subobject written onto the end of the path rather than beside it */
+		if (int32 Colon; SubPath.IsEmpty() && Path.FindLastChar(TEXT(':'), Colon) && Colon > Path.Find(TEXT("."))) {
+			FString Asset, Inner;
+
+			if (Path.Split(TEXT(":"), &Asset, &Inner, ESearchCase::CaseSensitive, ESearchDir::FromStart) && Asset.Contains(TEXT("."))) {
+				Path = Asset;
+				SubPath = Inner;
+			}
+		}
+
+		const FString Here = FRRedirects::RedirectReference(Path);
+
+		if (Here.IsEmpty()) return FSoftObjectPath();
+
+		const auto Join = [&SubPath](const FString& Asset) {
+			return SubPath.IsEmpty() ? FSoftObjectPath(Asset) : FSoftObjectPath(Asset + TEXT(":") + SubPath);
+		};
+
+		FSoftObjectPath Reference = Join(Here);
+
+		/* Code is never fetched, and anything already here is what it points at */
+		if (Here.StartsWith(TEXT("/Script/")) || AlreadyHere(Reference)) return Reference;
+
+		/* The game's own spelling of it, which is the only one the cloud answers to */
+		FString Asked = Path;
+
+		if (int32 Quote; Asked.EndsWith(TEXT("'")) && Asked.FindChar(TEXT('\''), Quote)) {
+			Asked = Asked.Mid(Quote + 1, Asked.Len() - Quote - 2);
+		}
+
+		if (!Asked.StartsWith(TEXT("/"))) Asked = ToEditorPackagePathDirect(Asked);
+
+		FString Package;
+		FString Asset;
+
+		if (!Asked.Split(TEXT("."), &Package, &Asset) || Asset.IsEmpty()) return Reference;
+
+		/* Only the asset: anything inside it comes in with it */
+		Asset.Split(TEXT(":"), &Asset, nullptr);
+
+		if (UObject* Landed = IImporter::DownloadWrapper(TObjectPtr<UObject>(), Kind, Asset, Package).Get()) {
+			Reference = Join(Landed->GetPathName());
+		}
+
+		return Reference;
+	}
+
 	/* The components being filled in right now, innermost last. */
 	TArray<UObject*> GBeingFilled;
 
@@ -688,66 +812,21 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 	} else if (Property->IsA<FDelegateProperty>()) {
 	}
 	else if (FSoftObjectProperty* SoftObjectProperty = CastField<FSoftObjectProperty>(Property)) {
-		TSharedPtr<FJsonObject> SoftJsonObjectProperty;
-		FString PathString = "";
+		FString PathString;
+		FString SubPath;
 
 		/* What the reference calls itself, which the property cannot be asked for */
 		FString Kind;
-		
-		switch (NewJsonValue->Type) {
-			/* UEParse, extract it from the object */
-			case EJson::Object:
-				SoftJsonObjectProperty = NewJsonValue->AsObject();
 
-				if (!SoftJsonObjectProperty->TryGetStringField(TEXT("AssetPathName"), PathString)) {
-					/* Named the way every other reference is named, rather than written as a path. */
-					FString Named;
-					FString Where;
+		/* Written as AssetPathName by UEParse, as a plain string by older builds and wherever it is a
+		 * map's key, or named the way a hard reference is */
+		if (!ReadSoftReferenceValue(NewJsonValue, PathString, SubPath, Kind)) return;
 
-					SoftJsonObjectProperty->TryGetStringField(TEXT("ObjectName"), Named);
-					SoftJsonObjectProperty->TryGetStringField(TEXT("ObjectPath"), Where);
+		/* Asked for as the thing it is, rather than as whatever the property will hold */
+		if (Kind.IsEmpty()) Kind = SoftObjectProperty->PropertyClass->GetName();
 
-					if (Named.Split(TEXT("'"), &Kind, &Named)) {
-						Named.Split(TEXT("'"), &Named, nullptr, ESearchCase::CaseSensitive, ESearchDir::FromEnd);
-					}
-
-					/* Inside is inside, however it is spelled */
-					Named = Named.Replace(TEXT(":"), TEXT("."));
-
-					/* The package, which is the path as far as the export it names */
-					Where.Split(TEXT("."), &Where, nullptr);
-
-					if (!Named.IsEmpty() && !Where.IsEmpty()) {
-						PathString = ToEditorPackagePath(Where) + TEXT(".") + Named;
-					}
-				}
-			break;
-
-			/* Older game builds */
-			default:
-				PathString = NewJsonValue->AsString();
-			break;
-		}
-
-		if (PathString != "") {
-			const FSoftObjectPath Reference(PathString);
-
-			FSoftObjectPtr* ObjectPtr = static_cast<FSoftObjectPtr*>(OutValue);
-			*ObjectPtr = Reference;
-
-			if (!AlreadyHere(Reference)) {
-				/* Try importing it using Cloud */
-				FString PackagePath;
-				FString AssetName;
-				PathString.Split(".", &PackagePath, &AssetName);
-				TObjectPtr<UObject> T = nullptr;
-
-				/* Asked for as the thing it is, rather than as whatever the property will hold. */
-				FString PropertyClassName = Kind.IsEmpty() ? SoftObjectProperty->PropertyClass->GetName() : Kind;
-				
-				IImporter::DownloadWrapper(T, PropertyClassName, AssetName, PackagePath);
-			}
-		}
+		/* Pointed where the asset is here: the game's path names where the game kept it */
+		*static_cast<FSoftObjectPtr*>(OutValue) = PlaceSoftReference(PathString, SubPath, Kind);
 	}
 	else if (const FProperty* ObjectProperty = PointsAtObject(Property)) {
 		/* Need to serialize full UObject for object property */
@@ -770,7 +849,8 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 
 			if (Named.IsEmpty() || Named == TEXT("None")) return;
 
-			const FString Where = ToEditorPackagePath(Named);
+			/* Where it is here, put through the redirects by its package the way the asset was */
+			const FString Where = FRRedirects::RedirectReference(Named);
 
 			TObjectPtr<UObject> Points = LoadObjectByPath<UObject>(Where);
 
@@ -801,8 +881,9 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 				FString PackagePath;
 				FString AssetName;
 
+				/* Handed back where it landed, which for engine content is not where the path says */
 				if (Named.Split(TEXT("."), &PackagePath, &AssetName)) {
-					IImporter::DownloadWrapper(Points, Kind.IsEmpty() ? GetNameSafe(PointedClass(ObjectProperty)) : Kind, AssetName, PackagePath);
+					Points = IImporter::DownloadWrapper(Points, Kind.IsEmpty() ? GetNameSafe(PointedClass(ObjectProperty)) : Kind, AssetName, PackagePath);
 				}
 
 				if (Points == nullptr) Points = LoadObjectByPath<UObject>(Where);
@@ -1136,33 +1217,59 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			return;
 		}
 
-		if (StructProperty->Struct->GetFName() == "SoftObjectPath") {
+		/* A soft path held as a struct rather than through a soft pointer, and everything built on
+		 * one: a soft class path is the same path, and has no fields of its own for the struct walk
+		 * below to read the export's AssetPathName into */
+		if (StructProperty->Struct->IsChildOf(TBaseStructure<FSoftObjectPath>::Get())) {
 			FString PathString;
-			const TSharedPtr<FJsonObject>* Fields = nullptr;
-			if (NewJsonValue->TryGetObject(Fields) && Fields != nullptr && Fields->IsValid()) {
-				if (!(*Fields)->TryGetStringField(TEXT("AssetPathName"), PathString)) return;
-				FString SubPath;
-				if (!PathString.IsEmpty() && PathString != TEXT("None") &&
-					(*Fields)->TryGetStringField(TEXT("SubPathString"), SubPath) && !SubPath.IsEmpty()) {
-					PathString += TEXT(":") + SubPath;
-				}
-			} else if (!NewJsonValue->TryGetString(PathString) && !NewJsonValue->IsNull()) {
-				return;
+			FString SubPath;
+			FString Kind;
+
+			if (!ReadSoftReferenceValue(NewJsonValue, PathString, SubPath, Kind)) return;
+
+			/* A path says nothing of what it names, so it is fetched as a class where it is held as one */
+			if (Kind.IsEmpty()) {
+				Kind = StructProperty->Struct->IsChildOf(TBaseStructure<FSoftClassPath>::Get()) ? TEXT("Class") : TEXT("DataAsset");
 			}
 
 			// A struct property stores the path directly. Only a soft object property has a weak pointer.
-			FSoftObjectPath& Reference = *static_cast<FSoftObjectPath*>(OutValue);
-			Reference = FSoftObjectPath(PathString == TEXT("None") ? FString() : PathString);
+			*static_cast<FSoftObjectPath*>(OutValue) = PlaceSoftReference(PathString, SubPath, Kind);
 
-			if (!Reference.IsNull() && !AlreadyHere(Reference)) {
-				FString PackagePath;
-				FString AssetName;
-				if (Reference.GetAssetPathString().Split(TEXT("."), &PackagePath, &AssetName)) {
-					IImporter::DownloadWrapper(TObjectPtr<UObject>(), TEXT("DataAsset"), AssetName, PackagePath);
-				}
-			}
 			return;
 		}
+
+#if UE5_1_BEYOND
+		/* The package and asset a path comes down to, which UEParse writes as the one string */
+		if (StructProperty->Struct == TBaseStructure<FTopLevelAssetPath>::Get()) {
+			FString PathString;
+			FString SubPath;
+			FString Kind;
+
+			if (!ReadSoftReferenceValue(NewJsonValue, PathString, SubPath, Kind)) {
+				/* Or as its two names, which is how the struct itself keeps them */
+				const TSharedPtr<FJsonObject>* Fields = nullptr;
+				FString Package;
+				FString Name;
+
+				if (!NewJsonValue->TryGetObject(Fields) || !(*Fields)->TryGetStringField(TEXT("PackageName"), Package)
+					|| !(*Fields)->TryGetStringField(TEXT("AssetName"), Name)) {
+					return;
+				}
+
+				PathString = Package.IsEmpty() || Package == TEXT("None") ? FString() : Package + TEXT(".") + Name;
+			}
+
+			/* Only put where it lands, not fetched: one of these names a class or a kind of asset as
+			 * often as an asset, and says nothing of which */
+			const FString Here = FRRedirects::RedirectReference(PathString);
+
+			FTopLevelAssetPath& Path = *static_cast<FTopLevelAssetPath*>(OutValue);
+
+			Path = Here.IsEmpty() ? FTopLevelAssetPath() : FTopLevelAssetPath(Here);
+
+			return;
+		}
+#endif
 		
 		/* JSON for FGuids are FStrings */
 		FString OutString;

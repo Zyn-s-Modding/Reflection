@@ -284,7 +284,8 @@ inline void CreateStubs(IMaterialImporter* MaterialImporter) {
 						if (paramValuesPtr[i]->TryGetObject(TextureValueObj)
 							&& TextureValueObj->Get()->TryGetStringField(TEXT("AssetPathName"), TextureAssetPath)
 							&& TextureValueObj->Get()->TryGetStringField(TEXT("SubPathString"), TextureSubPath)) {
-							tex = TSoftObjectPtr<UTexture>(FSoftObjectPath(FName(TextureAssetPath), TextureSubPath)).LoadSynchronous();
+							/* Where the texture is here, which a redirect may have moved it from */
+							tex = TSoftObjectPtr<UTexture>(FSoftObjectPath(FName(FRRedirects::RedirectReference(TextureAssetPath)), TextureSubPath)).LoadSynchronous();
 						}
 					}
 #endif

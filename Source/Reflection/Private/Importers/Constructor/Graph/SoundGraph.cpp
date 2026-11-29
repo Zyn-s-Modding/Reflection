@@ -5,6 +5,10 @@
 #include "Misc/MessageDialog.h"
 #include "Modules/Cloud/Cloud.h"
 #include "Sound/SoundCue.h"
+#include "Sound/SoundNodeMixer.h"
+#include "Misc/PackageName.h"
+#include "Misc/Paths.h"
+#include "Modules/ModuleManager.h"
 
 #include "Engine/Log.h"
 #include "Importers/Constructor/Graph/Utilities/SoundNodeLayoutUtilities.h"
@@ -43,6 +47,33 @@ namespace {
 		}
 
 		return false;
+	}
+
+	/* Whether a node's class here takes fewer inputs than the game wired into it, which makes it a
+	 * different class from the game's under the same name, and one a mixer stands in for */
+	bool NeedsStandIn(const UClass* Class, const FUObjectExport* Export, int32& OutTakes, int32& OutWires) {
+		if (Class == nullptr || !Class->IsChildOf(USoundNode::StaticClass()) || Export == nullptr) return false;
+		if (!Export->JsonObject.IsValid() || !Export->JsonObject->HasField(TEXT("Properties"))) return false;
+
+		/* Only a class the project brings. One the engine ships is the engine's own node and takes
+		 * what it takes on purpose: a quality level node has as many inputs as the project has
+		 * quality levels, and playing the ones past that together would be worse than leaving them. */
+		const FName Module(*FPackageName::GetShortName(Class->GetOutermost()->GetName()));
+		const FString ModuleFile = FModuleManager::Get().GetModuleFilename(Module);
+
+		if (ModuleFile.IsEmpty() || FPaths::IsUnderDirectory(FPaths::ConvertRelativePathToFull(ModuleFile), FPaths::ConvertRelativePathToFull(FPaths::EngineDir()))) {
+			return false;
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* Listed = nullptr;
+		const TSharedPtr<FJsonObject>& Properties = Export->GetProperties();
+
+		if (!Properties.IsValid() || !Properties->TryGetArrayField(TEXT("ChildNodes"), Listed)) return false;
+
+		OutTakes = Class->GetDefaultObject<USoundNode>()->GetMaxChildNodes();
+		OutWires = Listed->Num();
+
+		return OutWires > OutTakes;
 	}
 
 	/* "SoundNodeMixer'/Game/Path/Cue.Cue:SoundNodeMixer_0'" down to the export name the map is keyed by */
@@ -95,12 +126,66 @@ void ISoundGraph::NotifySoundGroupsUnconfigured() {
 }
 
 void ISoundGraph::ConstructNodes(USoundCue* SoundCue, TMap<FString, USoundNode*>& OutNodes) {
+	/* Everything the graph is wired through: the cue's first node and every node's inputs. A node
+	 * whose class this engine hasn't got is still known for one this way, and is reported missing
+	 * rather than passed over as something else the package holds. */
+	TSet<FString> Wired;
+
+	auto AddWired = [&Wired](const TSharedPtr<FJsonValue>& Value) {
+		const TSharedPtr<FJsonObject> Reference = Value.IsValid() && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
+
+		if (FString Named; Reference.IsValid() && Reference->TryGetStringField(TEXT("ObjectName"), Named)) {
+			Wired.Add(ExtractNodeName(Named));
+		}
+	};
+
+	if (AssetExport != nullptr && AssetExport->JsonObject.IsValid() && AssetExport->JsonObject->HasField(TEXT("Properties"))) {
+		if (const TSharedPtr<FJsonObject>& AssetProperties = AssetExport->GetProperties(); AssetProperties.IsValid()) {
+			AddWired(AssetProperties->TryGetField(TEXT("FirstNode")));
+		}
+	}
+
+	for (const FUObjectExport* Export : GetContainer()->Exports) {
+		if (!Export->JsonObject.IsValid() || !Export->JsonObject->HasField(TEXT("Properties"))) continue;
+
+		const TSharedPtr<FJsonObject>& Properties = Export->GetProperties();
+		const TArray<TSharedPtr<FJsonValue>>* Children = nullptr;
+
+		if (Properties.IsValid() && Properties->TryGetArrayField(TEXT("ChildNodes"), Children)) {
+			for (const TSharedPtr<FJsonValue>& Child : *Children) {
+				AddWired(Child);
+			}
+		}
+	}
+
 	for (const FUObjectExport* Export : GetContainer()->Exports) {
 		FString Name = Export->GetName().ToString();
 		FString Type = Export->GetType().ToString();
 
-		/* Filter only exports with SoundNode at the start */
-		if (Type.StartsWith("SoundNode")) {
+		/* A node by what its class is rather than by what it is called. A game's own nodes are
+		 * named for the game (FortSoundNodeLicensedContentSwitcher), and asked for by an engine
+		 * prefix they were left out: an emote's music cue starts on one, so the cue came out with
+		 * nothing on its root and played silence. Where the class isn't here, by being wired in. */
+		const UClass* Class = FindClassByType(Type);
+		const bool bNode = Class != nullptr ? Class->IsChildOf(USoundNode::StaticClass()) : Wired.Contains(Name);
+
+		if (bNode) {
+			/* A class here that can't take the inputs the game wires into it is not the class the
+			 * game had: it has the name and none of what the node did with them. A switcher the cook
+			 * kept with three inputs, the content on the second and third, came back as a node that
+			 * takes one and plays only that, which is the empty first. Dropping the rest leaves the
+			 * cue silent, so a mixer of everything it was wired to stands in, and whatever the game
+			 * could have played through it still plays. */
+			if (int32 Takes = 0, Wires = 0; NeedsStandIn(Class, Export, Takes, Wires)) {
+				FImportIssues::Report(
+					EImportIssue::Data,
+					FString::Printf(TEXT("%s takes %d input(s) here, and the game wired %d into it"), *Type, Takes, Wires),
+					FString::Printf(TEXT("\"%s\" became a mixer of what it was wired to, so the cue still plays what went through it, without whatever choosing %s did in the game."), *Name, *Type)
+				);
+
+				Type = USoundNodeMixer::StaticClass()->GetName();
+			}
+
 			USoundNode* SoundCueNode = CreateEmptyNode(FName(*Name), FName(*Type), SoundCue);
 
 			/* Left out rather than stored as a null, which everything downstream would trip on */
@@ -168,8 +253,8 @@ void ISoundGraph::SetupNodes(const USoundCue* SoundCueAsset, TMap<FString, USoun
 
 	/* Connections done here */
 	for (FUObjectExport* Export : GetContainer()->Exports) {
-		/* Make sure it has Properties and it's a SoundNode */
-		if (!Export->JsonObject->HasField(TEXT("Properties")) || !Export->GetType().ToString().StartsWith("SoundNode")) {
+		/* Make sure it has Properties and it's one of the nodes built above */
+		if (!Export->JsonObject->HasField(TEXT("Properties")) || !SoundCueNodes.Contains(Export->GetName().ToString())) {
 			continue;
 		}
 
@@ -187,6 +272,28 @@ void ISoundGraph::SetupNodes(const USoundCue* SoundCueAsset, TMap<FString, USoun
 		/* Filter only node with ChildNodes and handle the pins */
 		if (NodeProperties->HasField(TEXT("ChildNodes"))) {
 			TArray<TSharedPtr<FJsonValue>> CurrentNodeChildNodes = NodeProperties->TryGetField(TEXT("ChildNodes"))->AsArray();
+
+			/* A mixer standing in for a node that couldn't take its inputs plays each of them once.
+			 * An input the game wired to two pins, to be picked either way, is one sound and not two
+			 * on top of each other, and an empty pin is nothing to mix. */
+			if (int32 Takes = 0, Wires = 0; NeedsStandIn(FindClassByType(Export->GetType().ToString()), Export, Takes, Wires)) {
+				TArray<TSharedPtr<FJsonValue>> Distinct;
+				TSet<FString> Seen;
+
+				for (const TSharedPtr<FJsonValue>& Value : CurrentNodeChildNodes) {
+					const TSharedPtr<FJsonObject> Child = Value.IsValid() && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
+
+					FString Named;
+					if (!Child.IsValid() || !Child->TryGetStringField(TEXT("ObjectName"), Named)) continue;
+
+					bool bAlready = false;
+					Seen.Add(Named, &bAlready);
+
+					if (!bAlready) Distinct.Add(Value);
+				}
+
+				CurrentNodeChildNodes = MoveTemp(Distinct);
+			}
 
 			/* Save an index of the current connection */
 			int32 ConnectionIndex = 0;
@@ -257,7 +364,8 @@ void ISoundGraph::SetupNodes(const USoundCue* SoundCueAsset, TMap<FString, USoun
 					continue;
 				}
 
-				TObjectPtr<USoundWave> SoundWave = LoadObjectByPath<USoundWave>(AssetPtr);
+				/* Looked for where it is here, which a redirect may have moved it from */
+				TObjectPtr<USoundWave> SoundWave = LoadObjectByPath<USoundWave>(FRRedirects::RedirectReference(AssetPtr));
 
 				/* Asked for the way every other reference is, so a wave under a cue comes through
 				 * the wave importer and lands with its settings on it like one reflected on its own */

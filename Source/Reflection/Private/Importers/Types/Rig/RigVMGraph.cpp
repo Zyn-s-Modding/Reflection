@@ -13,6 +13,12 @@
 #include "RigVMModel/RigVMController.h"
 #include "RigVMModel/Nodes/RigVMTemplateNode.h"
 #include "RigVMModel/Nodes/RigVMVariableNode.h"
+#include "RigVMModel/Nodes/RigVMFunctionReferenceNode.h"
+#include "RigVMModel/Nodes/RigVMLibraryNode.h"
+#include "RigVMModel/RigVMFunctionLibrary.h"
+#include "RigVMBlueprint.h"
+#include "Misc/PackageName.h"
+#include "Settings/Redirector.h"
 
 #include "Engine/Log.h"
 #include "Importers/Types/Blueprint/BlueprintCompile.h"
@@ -220,6 +226,36 @@ bool FRigVMGraphReconstruction::Build(const FUObjectJsonValueExport& VirtualMach
 	}
 
 	Stats.Instructions = Instructions.Num();
+
+	/* The cooked registry's own entry for each function: the struct behind it and its arguments */
+	const TArray<TSharedPtr<FJsonValue>>* CookedFunctions = nullptr;
+	if (const TSharedPtr<FJsonObject>* CookedRegistry = nullptr;
+		VirtualMachine.JsonObject->TryGetObjectField(TEXT("LocalizedRegistry"), CookedRegistry)
+		&& (*CookedRegistry)->TryGetArrayField(TEXT("Functions"), CookedFunctions)) {
+		for (const TSharedPtr<FJsonValue>& Entry : *CookedFunctions) {
+			const TSharedPtr<FJsonObject> CookedFunction = Entry.IsValid() ? Entry->AsObject() : nullptr;
+			if (!CookedFunction.IsValid()) continue;
+
+			const FString Name = CookedFunction->GetStringField(TEXT("Name"));
+
+			/* "Class'RigUnit_X'" in "/Script/Module" is /Script/Module.RigUnit_X */
+			if (const TSharedPtr<FJsonObject>* Struct = nullptr; CookedFunction->TryGetObjectField(TEXT("Struct"), Struct)) {
+				FString StructName;
+				if ((*Struct)->GetStringField(TEXT("ObjectName")).Split(TEXT("'"), nullptr, &StructName)) StructName.LeftChopInline(1);
+				if (!StructName.IsEmpty()) {
+					CookedStructs.Add(Name, (*Struct)->GetStringField(TEXT("ObjectPath")) + TEXT(".") + StructName);
+				}
+			}
+
+			TArray<FString>& CookedArgumentNames = CookedArguments.Add(Name);
+			const TArray<TSharedPtr<FJsonValue>>* Listed = nullptr;
+			if (CookedFunction->TryGetArrayField(TEXT("Arguments"), Listed)) {
+				for (const TSharedPtr<FJsonValue>& Argument : *Listed) {
+					CookedArgumentNames.Add(Argument->AsObject()->GetStringField(TEXT("LocalNameString")));
+				}
+			}
+		}
+	}
 
 	ReadMemory(VirtualMachine);
 	ExpandCallables(ByteCode, Instructions, BranchInfos, EntryInstructions);
@@ -603,6 +639,66 @@ bool FRigVMGraphReconstruction::SplitRegisterTail(const FString& RegisterName, F
 	return true;
 }
 
+bool FRigVMGraphReconstruction::RedirectMissingUnit(const FString& FunctionName, FNode& Node) {
+	const FString* StructPath = CookedStructs.Find(FunctionName);
+	const TArray<FString>* CookedArgumentNames = CookedArguments.Find(FunctionName);
+
+	if (StructPath == nullptr || CookedArgumentNames == nullptr || CookedArgumentNames->Num() != Node.Operands.Num()) {
+		return false;
+	}
+
+	/* The redirect names the function as the rig that holds it and the function's own name:
+	 * /Struct/Module.RigUnit_X -> /Mount/Folder/Rig.FunctionName */
+	const FRRedirectPreview Redirected = FRRedirects::Preview(*StructPath);
+	if (!Redirected.Moved()) return false;
+
+	FString Host;
+	FString FunctionPart;
+	if (!Redirected.Path.Split(TEXT("."), &Host, &FunctionPart, ESearchCase::CaseSensitive, ESearchDir::FromEnd)) return false;
+
+	const URigVMBlueprint* Library = LoadObject<URigVMBlueprint>(nullptr, *(Host + TEXT(".") + FPackageName::GetShortName(Host)));
+	URigVMLibraryNode* Definition = Library != nullptr && Library->GetLocalFunctionLibrary() != nullptr
+		? Library->GetLocalFunctionLibrary()->FindFunction(*FunctionPart)
+		: nullptr;
+
+	if (Definition == nullptr) {
+		UE_LOG(LogReflection, Warning, TEXT("%s is redirected to %s, which is not a rig function"), **StructPath, *Redirected.Path);
+
+		return false;
+	}
+
+	/* The unit's arguments as the cooked rig lists them. What the function writes is what the
+	 * unit wrote; everything else is read, and a struct argument the function takes member by
+	 * member is found through FindNodePin. */
+	for (const FString& Argument : *CookedArgumentNames) {
+		const URigVMPin* Pin = Definition->FindPin(Argument);
+
+		Node.Arguments.Add(Argument);
+		Node.ArgumentIsOutput.Add(Pin != nullptr && Pin->GetDirection() == ERigVMPinDirection::Output);
+	}
+
+	Node.Redirected = Definition;
+	Stats.RedirectedFunctions.AddUnique(FString::Printf(TEXT("%s -> %s"), *FunctionName, *Redirected.Path));
+
+	return true;
+}
+
+URigVMPin* FRigVMGraphReconstruction::FindNodePin(URigVMNode* Node, const FString& PinPath) {
+	if (Node == nullptr) return nullptr;
+
+	if (URigVMPin* Pin = Node->FindPin(PinPath)) return Pin;
+
+	if (!Node->IsA<URigVMFunctionReferenceNode>()) return nullptr;
+
+	/* Drop leading segments until what is left names a pin */
+	FString Rest = PinPath;
+	while (Rest.Split(TEXT("."), nullptr, &Rest)) {
+		if (URigVMPin* Pin = Node->FindPin(Rest)) return Pin;
+	}
+
+	return nullptr;
+}
+
 void FRigVMGraphReconstruction::CollectNodes(const TArray<FUObjectJsonValueExport>& Instructions, const TArray<FString>& FunctionNames) {
 	const auto& Registry = GetRigVMRegistry();
 
@@ -647,14 +743,6 @@ void FRigVMGraphReconstruction::CollectNodes(const TArray<FUObjectJsonValueExpor
 
 		const FRigVMFunction* Function = Registry.FindFunction(*FunctionName);
 
-		/* A rig built against a plugin this project doesn't have, or a unit an engine this old
-		 * never had, is a node that cannot be made rather than one to guess at */
-		if (Function == nullptr) {
-			Stats.MissingFunctions.AddUnique(FunctionName);
-
-			continue;
-		}
-
 		FNode Node;
 		Node.Instruction = Index;
 		Node.Function = Function;
@@ -670,165 +758,177 @@ void FRigVMGraphReconstruction::CollectNodes(const TArray<FUObjectJsonValueExpor
 			));
 		}
 
-		/* The operands are the function's arguments in its own order, which is what turns a
-		 * register back into the pin it was made for */
-		const TArray<FRigVMFunctionArgument>& FunctionArguments = Function->GetArguments();
+		/* A rig built against a plugin this project doesn't have, or a unit an engine this old
+		 * never had, is a node that cannot be made rather than one to guess at, unless a redirect
+		 * names a rig function to call in its place */
+		if (Function == nullptr && !RedirectMissingUnit(FunctionName, Node)) {
+			Stats.MissingFunctions.AddUnique(FunctionName);
 
-		/* The registry's argument list doesn't say which way an argument goes, so the direction
-		 * comes from where it is actually declared: the unit struct's own property markup, or the
-		 * dispatch's argument infos. An IO pin writes its register the same way an output does. */
-		auto IsOutputArgument = [Function](const FString& ArgumentName) -> bool {
-			if (Function->Struct != nullptr) {
-				if (const FProperty* Property = Function->Struct->FindPropertyByName(*ArgumentName)) {
-					return Property->HasMetaData(TEXT("Output"));
+			continue;
+		}
+
+		if (Function != nullptr) {
+			/* The operands are the function's arguments in its own order, which is what turns a
+			 * register back into the pin it was made for */
+			const TArray<FRigVMFunctionArgument>& FunctionArguments = Function->GetArguments();
+
+			/* The registry's argument list doesn't say which way an argument goes, so the direction
+			 * comes from where it is actually declared: the unit struct's own property markup, or the
+			 * dispatch's argument infos. An IO pin writes its register the same way an output does. */
+			auto IsOutputArgument = [Function](const FString& ArgumentName) -> bool {
+				if (Function->Struct != nullptr) {
+					if (const FProperty* Property = Function->Struct->FindPropertyByName(*ArgumentName)) {
+						return Property->HasMetaData(TEXT("Output"));
+					}
+
+					return false;
+				}
+
+				if (Function->Factory != nullptr) {
+					for (const FDispatchArgument& Info : GetFactoryArgumentInfos(Function->Factory)) {
+						if (Info.Name.ToString() == ArgumentName) {
+							return Info.Direction == ERigVMPinDirection::Output || Info.Direction == ERigVMPinDirection::IO;
+						}
+					}
 				}
 
 				return false;
-			}
+			};
 
-			if (Function->Factory != nullptr) {
-				for (const FDispatchArgument& Info : GetFactoryArgumentInfos(Function->Factory)) {
-					if (Info.Name.ToString() == ArgumentName) {
-						return Info.Direction == ERigVMPinDirection::Output || Info.Direction == ERigVMPinDirection::IO;
+			if (FunctionArguments.Num() == Node.Operands.Num()) {
+				for (const FRigVMFunctionArgument& Argument : FunctionArguments) {
+					Node.Arguments.Add(Argument.Name);
+					Node.ArgumentIsOutput.Add(IsOutputArgument(Argument.Name));
+				}
+			} else if (Function->Factory != nullptr) {
+				/* A dispatch that takes as many operands as it was given values. The registry's own
+				 * labelling of these is written for the runtime's handle layout, which carries one
+				 * entry the serialized operands don't, and spells element pins with an underscore
+				 * where the pin path takes a dot: both together put every value on a pin that doesn't
+				 * exist. The shapes are the dispatch's own, so they are spelled out here instead. */
+				const int32 OperandCount = Node.Operands.Num();
+
+				if (FunctionName.Contains(TEXT("RigVMDispatch_ArrayMake"))) {
+					/* Every element in authoring order, then the array they make */
+					for (int32 OperandIndex = 0; OperandIndex < OperandCount - 1; ++OperandIndex) {
+						Node.Arguments.Add(FString::Printf(TEXT("Values.%d"), OperandIndex));
+						Node.ArgumentIsOutput.Add(false);
+					}
+
+					Node.Arguments.Add(TEXT("Array"));
+					Node.ArgumentIsOutput.Add(true);
+				} else if (FunctionName.Contains(TEXT("RigVMDispatch_Select"))) {
+					/* The index, one value per case, and the value picked out */
+					Node.Arguments.Add(TEXT("Index"));
+					Node.ArgumentIsOutput.Add(false);
+
+					for (int32 OperandIndex = 1; OperandIndex < OperandCount - 1; ++OperandIndex) {
+						Node.Arguments.Add(FString::Printf(TEXT("Values.%d"), OperandIndex - 1));
+						Node.ArgumentIsOutput.Add(false);
+					}
+
+					Node.Arguments.Add(TEXT("Result"));
+					Node.ArgumentIsOutput.Add(true);
+				} else {
+					for (int32 OperandIndex = 0; OperandIndex < OperandCount; ++OperandIndex) {
+						const FString ArgumentName = GetFunctionArgumentName(Function, OperandIndex, OperandCount).ToString();
+
+						Node.Arguments.Add(ArgumentName);
+						Node.ArgumentIsOutput.Add(IsOutputArgument(ArgumentName));
 					}
 				}
-			}
-
-			return false;
-		};
-
-		if (FunctionArguments.Num() == Node.Operands.Num()) {
-			for (const FRigVMFunctionArgument& Argument : FunctionArguments) {
-				Node.Arguments.Add(Argument.Name);
-				Node.ArgumentIsOutput.Add(IsOutputArgument(Argument.Name));
-			}
-		} else if (Function->Factory != nullptr) {
-			/* A dispatch that takes as many operands as it was given values. The registry's own
-			 * labelling of these is written for the runtime's handle layout, which carries one
-			 * entry the serialized operands don't, and spells element pins with an underscore
-			 * where the pin path takes a dot: both together put every value on a pin that doesn't
-			 * exist. The shapes are the dispatch's own, so they are spelled out here instead. */
-			const int32 OperandCount = Node.Operands.Num();
-
-			if (FunctionName.Contains(TEXT("RigVMDispatch_ArrayMake"))) {
-				/* Every element in authoring order, then the array they make */
-				for (int32 OperandIndex = 0; OperandIndex < OperandCount - 1; ++OperandIndex) {
-					Node.Arguments.Add(FString::Printf(TEXT("Values.%d"), OperandIndex));
-					Node.ArgumentIsOutput.Add(false);
-				}
-
-				Node.Arguments.Add(TEXT("Array"));
-				Node.ArgumentIsOutput.Add(true);
-			} else if (FunctionName.Contains(TEXT("RigVMDispatch_Select"))) {
-				/* The index, one value per case, and the value picked out */
-				Node.Arguments.Add(TEXT("Index"));
-				Node.ArgumentIsOutput.Add(false);
-
-				for (int32 OperandIndex = 1; OperandIndex < OperandCount - 1; ++OperandIndex) {
-					Node.Arguments.Add(FString::Printf(TEXT("Values.%d"), OperandIndex - 1));
-					Node.ArgumentIsOutput.Add(false);
-				}
-
-				Node.Arguments.Add(TEXT("Result"));
-				Node.ArgumentIsOutput.Add(true);
 			} else {
-				for (int32 OperandIndex = 0; OperandIndex < OperandCount; ++OperandIndex) {
-					const FString ArgumentName = GetFunctionArgumentName(Function, OperandIndex, OperandCount).ToString();
+				/* The same node, with pins the game's engine gave it and this one didn't.
+				 *
+				 * The operands are still in the order the node declares them, so all that is missing is
+				 * where the extra ones sit. Reading a register's own name back tells whether an operand
+				 * lines up with the argument it was handed, which is enough to look for the alignment
+				 * that agrees with the most of them: everything before and after the extra pin then
+				 * lands on the pin it belongs to, links included. */
+				Stats.MismatchedFunctions.AddUnique(FunctionName);
 
-					Node.Arguments.Add(ArgumentName);
-					Node.ArgumentIsOutput.Add(IsOutputArgument(ArgumentName));
+				const int32 Extra = Node.Operands.Num() - FunctionArguments.Num();
+
+				TArray<int32> Alignment;
+				int32 BestScore = -1;
+
+				auto ScoreAlignment = [this, &Node, &FunctionArguments](const int32 SkipAt) -> TPair<int32, TArray<int32>> {
+					TArray<int32> Mapping;
+					Mapping.Reserve(Node.Operands.Num());
+
+					int32 Score = 0;
+					int32 ArgumentIndex = 0;
+
+					for (int32 OperandIndex = 0; OperandIndex < Node.Operands.Num(); ++OperandIndex) {
+						if (OperandIndex == SkipAt || !FunctionArguments.IsValidIndex(ArgumentIndex)) {
+							Mapping.Add(INDEX_NONE);
+
+							continue;
+						}
+
+						Mapping.Add(ArgumentIndex);
+
+						const FRegister* Register = FindRegister(Node.Operands[OperandIndex].Key, Node.Operands[OperandIndex].Value);
+
+						FString OwnerName;
+
+						if (Register != nullptr && SplitRegisterName(Register->Name, FunctionArguments[ArgumentIndex].Name, OwnerName)) {
+							Score++;
+						}
+
+						ArgumentIndex++;
+					}
+
+					return TPair<int32, TArray<int32>>(Score, Mapping);
+				};
+
+				/* Only one pin's worth of difference can be placed this way. More than that and the
+				 * operands are read off their own registers instead, which leaves the linked ones out. */
+				if (Extra == 1) {
+					for (int32 SkipAt = 0; SkipAt < Node.Operands.Num(); ++SkipAt) {
+						TPair<int32, TArray<int32>> Scored = ScoreAlignment(SkipAt);
+
+						if (Scored.Key > BestScore) {
+							BestScore = Scored.Key;
+							Alignment = Scored.Value;
+						}
+					}
 				}
-			}
-		} else {
-			/* The same node, with pins the game's engine gave it and this one didn't.
-			 *
-			 * The operands are still in the order the node declares them, so all that is missing is
-			 * where the extra ones sit. Reading a register's own name back tells whether an operand
-			 * lines up with the argument it was handed, which is enough to look for the alignment
-			 * that agrees with the most of them: everything before and after the extra pin then
-			 * lands on the pin it belongs to, links included. */
-			Stats.MismatchedFunctions.AddUnique(FunctionName);
-
-			const int32 Extra = Node.Operands.Num() - FunctionArguments.Num();
-
-			TArray<int32> Alignment;
-			int32 BestScore = -1;
-
-			auto ScoreAlignment = [this, &Node, &FunctionArguments](const int32 SkipAt) -> TPair<int32, TArray<int32>> {
-				TArray<int32> Mapping;
-				Mapping.Reserve(Node.Operands.Num());
-
-				int32 Score = 0;
-				int32 ArgumentIndex = 0;
 
 				for (int32 OperandIndex = 0; OperandIndex < Node.Operands.Num(); ++OperandIndex) {
-					if (OperandIndex == SkipAt || !FunctionArguments.IsValidIndex(ArgumentIndex)) {
-						Mapping.Add(INDEX_NONE);
+					int32 ArgumentIndex = INDEX_NONE;
+
+					if (BestScore > 0 && Alignment.IsValidIndex(OperandIndex)) {
+						ArgumentIndex = Alignment[OperandIndex];
+					} else {
+						/* No alignment to go on: the operand is whatever pin its own register is named
+						 * after, and one this version doesn't declare has nowhere to land */
+						const FRegister* Register = FindRegister(Node.Operands[OperandIndex].Key, Node.Operands[OperandIndex].Value);
+
+						FString RegisterNode;
+						FString RegisterPin;
+
+						if (Register != nullptr && SplitRegisterTail(Register->Name, RegisterNode, RegisterPin)) {
+							ArgumentIndex = FunctionArguments.IndexOfByPredicate([&RegisterPin](const FRigVMFunctionArgument& Candidate) {
+								return RegisterPin.Equals(Candidate.Name, ESearchCase::CaseSensitive);
+							});
+						}
+					}
+
+					if (ArgumentIndex == INDEX_NONE) {
+						Stats.DroppedPins++;
+
+						Node.Arguments.Add(FString());
+						Node.ArgumentIsOutput.Add(false);
 
 						continue;
 					}
 
-					Mapping.Add(ArgumentIndex);
-
-					const FRegister* Register = FindRegister(Node.Operands[OperandIndex].Key, Node.Operands[OperandIndex].Value);
-
-					FString OwnerName;
-
-					if (Register != nullptr && SplitRegisterName(Register->Name, FunctionArguments[ArgumentIndex].Name, OwnerName)) {
-						Score++;
-					}
-
-					ArgumentIndex++;
-				}
-
-				return TPair<int32, TArray<int32>>(Score, Mapping);
-			};
-
-			/* Only one pin's worth of difference can be placed this way. More than that and the
-			 * operands are read off their own registers instead, which leaves the linked ones out. */
-			if (Extra == 1) {
-				for (int32 SkipAt = 0; SkipAt < Node.Operands.Num(); ++SkipAt) {
-					TPair<int32, TArray<int32>> Scored = ScoreAlignment(SkipAt);
-
-					if (Scored.Key > BestScore) {
-						BestScore = Scored.Key;
-						Alignment = Scored.Value;
-					}
+					Node.Arguments.Add(FunctionArguments[ArgumentIndex].Name);
+					Node.ArgumentIsOutput.Add(IsOutputArgument(FunctionArguments[ArgumentIndex].Name));
 				}
 			}
 
-			for (int32 OperandIndex = 0; OperandIndex < Node.Operands.Num(); ++OperandIndex) {
-				int32 ArgumentIndex = INDEX_NONE;
-
-				if (BestScore > 0 && Alignment.IsValidIndex(OperandIndex)) {
-					ArgumentIndex = Alignment[OperandIndex];
-				} else {
-					/* No alignment to go on: the operand is whatever pin its own register is named
-					 * after, and one this version doesn't declare has nowhere to land */
-					const FRegister* Register = FindRegister(Node.Operands[OperandIndex].Key, Node.Operands[OperandIndex].Value);
-
-					FString RegisterNode;
-					FString RegisterPin;
-
-					if (Register != nullptr && SplitRegisterTail(Register->Name, RegisterNode, RegisterPin)) {
-						ArgumentIndex = FunctionArguments.IndexOfByPredicate([&RegisterPin](const FRigVMFunctionArgument& Candidate) {
-							return RegisterPin.Equals(Candidate.Name, ESearchCase::CaseSensitive);
-						});
-					}
-				}
-
-				if (ArgumentIndex == INDEX_NONE) {
-					Stats.DroppedPins++;
-
-					Node.Arguments.Add(FString());
-					Node.ArgumentIsOutput.Add(false);
-
-					continue;
-				}
-
-				Node.Arguments.Add(FunctionArguments[ArgumentIndex].Name);
-				Node.ArgumentIsOutput.Add(IsOutputArgument(FunctionArguments[ArgumentIndex].Name));
-			}
 		}
 
 		/* The node is whichever one the registers are named after. An output is only ever named
@@ -979,7 +1079,18 @@ void FRigVMGraphReconstruction::CreateNodes() {
 		/* Laid out in the order the VM runs them, which is the only order a cooked rig still has */
 		const FVector2D Position(400.0f * static_cast<float>(Index / 12), 260.0f * static_cast<float>(Index % 12));
 
-		if (Node.Function->Struct != nullptr) {
+		if (Node.Redirected != nullptr) {
+			/* The definition names its own host, the generated class of the rig that holds it, so
+			 * one in another rig is placed the same way as one in this rig's own library (the rig
+			 * blueprint itself is not a function host). A function another rig keeps private is
+			 * refused here: it has to be public to be called from outside. */
+			Node.Node = Controller->AddFunctionReferenceNode(Node.Redirected, Position, Node.Name, false, false);
+
+			if (Node.Node == nullptr) {
+				UE_LOG(LogReflection, Warning, TEXT("couldn't place %s from %s in place of \"%s\"; a function called from another rig has to be public"),
+					*Node.Redirected->GetName(), *Node.Redirected->GetPackage()->GetName(), *Node.Name);
+			}
+		} else if (Node.Function->Struct != nullptr) {
 			FString MethodName = Node.Function->Name;
 			MethodName.Split(TEXT("::"), nullptr, &MethodName);
 
@@ -1012,7 +1123,7 @@ void FRigVMGraphReconstruction::CreateNodes() {
 		/* A dispatch node comes in as the template it is, with its pins still wildcards. The
 		 * function the instruction named is one resolution of that template, and its argument
 		 * types are what the pins were resolved to when the rig was compiled. */
-		if (Node.Function->Factory != nullptr) {
+		if (Node.Function != nullptr && Node.Function->Factory != nullptr) {
 			const TArray<FRigVMFunctionArgument>& Arguments = Node.Function->GetArguments();
 			const TArray<TRigVMTypeIndex>& TypeIndices = Node.Function->GetArgumentTypeIndices();
 
@@ -1064,7 +1175,10 @@ bool FRigVMGraphReconstruction::SetPinDefault(URigVMPin* Pin, const TSharedPtr<F
 
 		const TArray<TSharedPtr<FJsonValue>>& Elements = Value->AsArray();
 
-		if (!Controller->SetArrayPinSize(Pin->GetPinPath(), Elements.Num(), FString(), false, false)) {
+		/* SetArrayPinSize says whether it added or removed anything, so an array already the right
+		 * size, a one element list on a pin that starts with one being the usual case, reads as a
+		 * failure: only an array still the wrong size afterwards is one */
+		if (!Controller->SetArrayPinSize(Pin->GetPinPath(), Elements.Num(), FString(), false, false) && Pin->GetSubPins().Num() != Elements.Num()) {
 			return false;
 		}
 
@@ -1423,7 +1537,7 @@ void FRigVMGraphReconstruction::ApplyDefaults() {
 	for (int32 NodeIndex = 0; NodeIndex < Nodes.Num(); ++NodeIndex) {
 		FNode& Node = Nodes[NodeIndex];
 
-		if (Node.Node == nullptr || Node.Function == nullptr) continue;
+		if (Node.Node == nullptr || (Node.Function == nullptr && Node.Redirected == nullptr)) continue;
 
 		for (int32 OperandIndex = 0; OperandIndex < Node.Operands.Num(); ++OperandIndex) {
 			if (!Node.Arguments.IsValidIndex(OperandIndex)) continue;
@@ -1440,6 +1554,19 @@ void FRigVMGraphReconstruction::ApplyDefaults() {
 			if (MemoryType == MemoryTypeWork && Register->Owner != NodeIndex) continue;
 
 			URigVMPin* Pin = Node.Node->FindPin(Node.Arguments[OperandIndex]);
+
+			/* A struct a rig function standing in for a unit takes member by member */
+			if (Pin == nullptr && Node.Redirected != nullptr && Register->Value->Type == EJson::Object) {
+				for (const TPair<FString, TSharedPtr<FJsonValue>>& Member : Register->Value->AsObject()->Values) {
+					URigVMPin* MemberPin = Node.Node->FindPin(Member.Key);
+
+					if (MemberPin != nullptr && MemberPin->GetDirection() != ERigVMPinDirection::Output && SetPinDefault(MemberPin, Member.Value)) {
+						Stats.Defaults++;
+					}
+				}
+
+				continue;
+			}
 
 			if (Pin == nullptr || Pin->GetDirection() == ERigVMPinDirection::Output) continue;
 
@@ -1516,8 +1643,8 @@ bool FRigVMGraphReconstruction::Link(const int32 SourceNode, const FString& Sour
 		return false;
 	}
 
-	URigVMPin* OutputPin = Source->FindPin(SourcePin);
-	URigVMPin* InputPin = Target->FindPin(TargetPin);
+	URigVMPin* OutputPin = FindNodePin(Source, SourcePin);
+	URigVMPin* InputPin = FindNodePin(Target, TargetPin);
 
 	if (OutputPin == nullptr || InputPin == nullptr) {
 		return false;
@@ -1630,6 +1757,15 @@ URigVMNode* FRigVMGraphReconstruction::FindOrAddVariableGetter(const FString& Va
 }
 
 void FRigVMGraphReconstruction::CreateLinks(const TArray<FUObjectJsonValueExport>& Instructions) {
+	/* Whether the pin a register is named after puts a value into it, rather than only reading it */
+	auto IsWrittenByOwner = [this](const FRegister* Register) {
+		if (Register == nullptr || !Nodes.IsValidIndex(Register->Owner)) return false;
+
+		const URigVMPin* Pin = FindNodePin(Nodes[Register->Owner].Node, Register->OwnerPin);
+
+		return Pin != nullptr && (Pin->GetDirection() == ERigVMPinDirection::Output || Pin->GetDirection() == ERigVMPinDirection::IO);
+	};
+
 	/* A copy between two work registers says they hold the same value. When one side belongs to a
 	 * pin and the other belongs to nothing, a local variable of a collapsed graph being what does
 	 * that, the unowned side takes the owned side's pin: every reader then links to the value's
@@ -1671,6 +1807,10 @@ void FRigVMGraphReconstruction::CreateLinks(const TArray<FUObjectJsonValueExport
 		}
 	}
 
+	/* Outputs the compiler pointed straight at one of the rig's variables, the set node that took
+	 * them having been folded away; made once the walk below is done, since each adds a node */
+	TArray<TTuple<int32, FString, FString>> WrittenVariables;
+
 	/* Data links: an operand naming a register some other node's pin owns is that pin reaching
 	 * this one */
 	for (int32 NodeIndex = 0; NodeIndex < Nodes.Num(); ++NodeIndex) {
@@ -1686,6 +1826,15 @@ void FRigVMGraphReconstruction::CreateLinks(const TArray<FUObjectJsonValueExport
 
 			const FString PinName = Node.Arguments[OperandIndex];
 
+			/* One of the rig's own variables, written straight from an output */
+			if (MemoryType == MemoryTypeExternal) {
+				if (const URigVMPin* Written = FindNodePin(Node.Node, PinName); Written != nullptr && Written->GetDirection() == ERigVMPinDirection::Output) {
+					WrittenVariables.Emplace(NodeIndex, PinName, GetExternalVariable(RegisterIndex));
+
+					continue;
+				}
+			}
+
 			/* One of the rig's own variables, read straight into a pin */
 			if (MemoryType == MemoryTypeExternal) {
 				URigVMNode* Getter = FindOrAddVariableGetter(GetExternalVariable(RegisterIndex), NodeIndex);
@@ -1693,12 +1842,14 @@ void FRigVMGraphReconstruction::CreateLinks(const TArray<FUObjectJsonValueExport
 				if (Getter == nullptr) continue;
 
 				URigVMPin* ValuePin = Getter->FindPin(TEXT("Value"));
-				URigVMPin* TargetPin = Node.Node->FindPin(PinName);
+				URigVMPin* TargetPin = FindNodePin(Node.Node, PinName);
 
 				if (ValuePin != nullptr && TargetPin != nullptr) {
 					if (Controller->AddLink(ValuePin->GetPinPath(), TargetPin->GetPinPath(), false, false)) {
 						Stats.Links++;
 					} else {
+						UE_LOG(LogReflection, Verbose, TEXT("\"%s\" wouldn't link to \"%s\""), *ValuePin->GetPinPath(), *TargetPin->GetPinPath());
+
 						Stats.FailedLinks++;
 					}
 				}
@@ -1708,6 +1859,36 @@ void FRigVMGraphReconstruction::CreateLinks(const TArray<FUObjectJsonValueExport
 
 			/* Work registers are wired below, in the order the VM touches them */
 		}
+	}
+
+	for (const TTuple<int32, FString, FString>& Written : WrittenVariables) {
+		const int32 WriterIndex = Written.Get<0>();
+		const FString& VariableName = Written.Get<2>();
+
+		const TArray<FRigVMGraphVariableDescription> Variables = Blueprint->GetMemberVariables();
+		const FRigVMGraphVariableDescription* Variable = Variables.FindByPredicate([&VariableName](const FRigVMGraphVariableDescription& Description) {
+			return Description.Name.ToString() == VariableName;
+		});
+
+		if (Variable == nullptr) continue;
+
+		const int32 Instruction = Nodes[WriterIndex].Instruction;
+		const FVector2D Position = Nodes[WriterIndex].Node->GetPosition() + FVector2D(200.0f, 0.0f);
+
+		URigVMNode* Setter = Controller->AddVariableNode(Variable->Name, Variable->CPPType, Variable->CPPTypeObject, false, FString(), Position, FString(), false, false);
+		if (Setter == nullptr) continue;
+
+		Stats.VariableNodes++;
+
+		FNode SetterNode;
+		SetterNode.Instruction = Instruction;
+		SetterNode.Name = Setter->GetName();
+		SetterNode.Node = Setter;
+
+		const int32 SetterIndex = Nodes.Add(SetterNode);
+		SettersAfterInstruction.Add(Instruction, SetterIndex);
+
+		Link(WriterIndex, Written.Get<1>(), SetterIndex, TEXT("Value"));
 	}
 
 	/* One register, several nodes: the value flows through them in the order the VM runs, each
@@ -1751,7 +1932,7 @@ void FRigVMGraphReconstruction::CreateLinks(const TArray<FUObjectJsonValueExport
 			URigVMNode* TouchingNode = Nodes[Toucher.Node].Node;
 			if (TouchingNode == nullptr) continue;
 
-			const URigVMPin* Pin = TouchingNode->FindPin(Toucher.Pin);
+			const URigVMPin* Pin = FindNodePin(TouchingNode, Toucher.Pin);
 			if (Pin == nullptr) continue;
 
 			const ERigVMPinDirection Direction = Pin->GetDirection();
@@ -1761,7 +1942,7 @@ void FRigVMGraphReconstruction::CreateLinks(const TArray<FUObjectJsonValueExport
 			if (bReads) {
 				if (LastWriterNode != INDEX_NONE && LastWriterNode != Toucher.Node) {
 					Link(LastWriterNode, LastWriterPin, Toucher.Node, Toucher.Pin);
-				} else if (LastWriterNode == INDEX_NONE && Register != nullptr && Register->Owner != INDEX_NONE && Register->Owner != Toucher.Node) {
+				} else if (LastWriterNode == INDEX_NONE && IsWrittenByOwner(Register) && Register->Owner != Toucher.Node) {
 					/* Read before any writer has run, a loop carrying a value back being what does
 					 * that: the register's owner is the best that can be said about the source */
 					Link(Register->Owner, Register->OwnerPin, Toucher.Node, Toucher.Pin);
@@ -1774,6 +1955,12 @@ void FRigVMGraphReconstruction::CreateLinks(const TArray<FUObjectJsonValueExport
 			}
 		}
 	}
+
+	/* A constant copied whole into a register no pin owns, the argument a function call hands its
+	 * body being what does that, is carried by that register: the body's copies out of it, one
+	 * member at a time when the argument is a struct, read that constant rather than nothing */
+	TMap<int32, TSharedPtr<FJsonValue>> CarriedValues;
+
 
 	/* Copies are what the compiler writes where a register cannot be shared: between two pins of
 	 * types that don't match, and in and out of the rig's variables */
@@ -1859,13 +2046,15 @@ void FRigVMGraphReconstruction::CreateLinks(const TArray<FUObjectJsonValueExport
 
 			URigVMPin* ValuePin = Getter->FindPin(TEXT("Value"));
 			URigVMPin* TargetPin = Nodes[TargetRegister->Owner].Node != nullptr
-				? Nodes[TargetRegister->Owner].Node->FindPin(WithSegment(TargetRegister->OwnerPin, TargetSegment))
+				? FindNodePin(Nodes[TargetRegister->Owner].Node, WithSegment(TargetRegister->OwnerPin, TargetSegment))
 				: nullptr;
 
 			if (ValuePin != nullptr && TargetPin != nullptr) {
 				if (Controller->AddLink(ValuePin->GetPinPath(), TargetPin->GetPinPath(), false, false)) {
 					Stats.Links++;
 				} else {
+					UE_LOG(LogReflection, Verbose, TEXT("\"%s\" wouldn't link to \"%s\""), *ValuePin->GetPinPath(), *TargetPin->GetPinPath());
+
 					Stats.FailedLinks++;
 				}
 			}
@@ -1877,15 +2066,14 @@ void FRigVMGraphReconstruction::CreateLinks(const TArray<FUObjectJsonValueExport
 		 * out of part of the literal carries one field, the source segment naming which: a rig's
 		 * own struct copied member by member into a node's pins is what these look like, and the
 		 * segment is what maps the struct's field names onto the pin's. */
-		if (SourceMemory == MemoryTypeLiteral) {
-			if (TargetRegister == nullptr || TargetRegister->Owner == INDEX_NONE) continue;
-			if (SourceRegister == nullptr || !SourceRegister->Value.IsValid()) continue;
+		const TSharedPtr<FJsonValue>* Carried = SourceMemory == MemoryTypeWork && !IsWrittenByOwner(SourceRegister)
+			? CarriedValues.Find(SourceIndex)
+			: nullptr;
 
-			URigVMNode* TargetNode = Nodes[TargetRegister->Owner].Node;
+		if (SourceMemory == MemoryTypeLiteral || Carried != nullptr) {
+			TSharedPtr<FJsonValue> SourceValue = Carried != nullptr ? *Carried : SourceRegister != nullptr ? SourceRegister->Value : nullptr;
 
-			if (TargetNode == nullptr) continue;
-
-			TSharedPtr<FJsonValue> SourceValue = SourceRegister->Value;
+			if (!SourceValue.IsValid()) continue;
 
 			if (!SourceSegment.IsEmpty()) {
 				SourceValue = ResolveJsonSegment(SourceValue, SourceSegment);
@@ -1893,7 +2081,19 @@ void FRigVMGraphReconstruction::CreateLinks(const TArray<FUObjectJsonValueExport
 
 			if (!SourceValue.IsValid()) continue;
 
-			if (SetPinDefault(TargetNode->FindPin(WithSegment(TargetRegister->OwnerPin, TargetSegment)), SourceValue)) {
+			/* Kept for the register's other readers too when the pin it is named after only reads
+			 * it: an argument several of a function's nodes take is claimed by one of them */
+			if (TargetMemory == MemoryTypeWork && TargetSegment.IsEmpty() && !IsWrittenByOwner(TargetRegister)) {
+				CarriedValues.Add(TargetIndex, SourceValue);
+			}
+
+			if (TargetRegister == nullptr || TargetRegister->Owner == INDEX_NONE) continue;
+
+			URigVMNode* TargetNode = Nodes[TargetRegister->Owner].Node;
+
+			if (TargetNode == nullptr) continue;
+
+			if (SetPinDefault(FindNodePin(TargetNode, WithSegment(TargetRegister->OwnerPin, TargetSegment)), SourceValue)) {
 				Stats.Defaults++;
 			}
 
@@ -1907,6 +2107,32 @@ void FRigVMGraphReconstruction::CreateLinks(const TArray<FUObjectJsonValueExport
 			SourceRegister->Owner, WithSegment(SourceRegister->OwnerPin, SourceSegment),
 			TargetRegister->Owner, WithSegment(TargetRegister->OwnerPin, TargetSegment)
 		);
+	}
+
+	/* And a carried argument the body hands straight to its nodes, without a copy in between, is
+	 * the value of every pin that reads it: nothing in the graph writes that register, so nothing
+	 * links to those pins either. A function called once per bone, with the bone, its offset and a
+	 * radius as arguments, is how this looks. */
+	for (FNode& Node : Nodes) {
+		if (Node.Node == nullptr) continue;
+
+		for (int32 OperandIndex = 0; OperandIndex < Node.Operands.Num(); ++OperandIndex) {
+			if (!Node.Arguments.IsValidIndex(OperandIndex) || Node.Arguments[OperandIndex].IsEmpty()) continue;
+			if (Node.Operands[OperandIndex].Key != MemoryTypeWork) continue;
+
+			const FRegister* Register = FindRegister(MemoryTypeWork, Node.Operands[OperandIndex].Value);
+			if (Register == nullptr || IsWrittenByOwner(Register)) continue;
+
+			const TSharedPtr<FJsonValue>* Carried = CarriedValues.Find(Node.Operands[OperandIndex].Value);
+			if (Carried == nullptr) continue;
+
+			URigVMPin* Pin = FindNodePin(Node.Node, Node.Arguments[OperandIndex]);
+			if (Pin == nullptr || Pin->GetDirection() == ERigVMPinDirection::Output || Pin->GetSourceLinks(true).Num() > 0) continue;
+
+			if (SetPinDefault(Pin, *Carried)) {
+				Stats.Defaults++;
+			}
+		}
 	}
 }
 
@@ -1979,10 +2205,22 @@ void FRigVMGraphReconstruction::CreateExecution(const TArray<FUObjectJsonValueEx
 
 	TArray<int32> SortedInstructions;
 	InstructionToNode.GetKeys(SortedInstructions);
+	for (const TPair<int32, int32>& Setter : SettersAfterInstruction) SortedInstructions.AddUnique(Setter.Key);
 	SortedInstructions.Sort();
 
+	/* Each instruction's own node, then any setter that stands in for its writing a variable */
+	TArray<TPair<int32, int32>> Order;
 	for (const int32 Instruction : SortedInstructions) {
-		const int32 NodeIndex = InstructionToNode.FindChecked(Instruction);
+		if (const int32* Own = InstructionToNode.Find(Instruction)) Order.Emplace(Instruction, *Own);
+
+		TArray<int32> Setters;
+		SettersAfterInstruction.MultiFind(Instruction, Setters, true);
+		for (const int32 Setter : Setters) Order.Emplace(Instruction, Setter);
+	}
+
+	for (const TPair<int32, int32>& Step : Order) {
+		const int32 Instruction = Step.Key;
+		const int32 NodeIndex = Step.Value;
 
 		URigVMNode* Node = Nodes[NodeIndex].Node;
 
@@ -2006,8 +2244,11 @@ void FRigVMGraphReconstruction::CreateExecution(const TArray<FUObjectJsonValueEx
 				PreviousNode = *Found;
 			}
 		} else {
-			/* An entry starts its own chain rather than carrying on from the run before it */
-			if (EntryInstructions.Contains(Instruction)) {
+			/* An entry starts its own chain rather than carrying on from the run before it. A setter
+			 * sharing the entry's instruction carries on from the entry's own node. */
+			const bool bInstructionsOwnNode = InstructionToNode.Contains(Instruction) && InstructionToNode[Instruction] == NodeIndex;
+
+			if (EntryInstructions.Contains(Instruction) && bInstructionsOwnNode) {
 				RootPrevious.Remove(TEXT("Root"));
 			} else if (const int32* Found = RootPrevious.Find(TEXT("Root"))) {
 				PreviousNode = *Found;
@@ -2026,6 +2267,8 @@ void FRigVMGraphReconstruction::CreateExecution(const TArray<FUObjectJsonValueEx
 					if (Controller->AddLink(OutputPin->GetPinPath(), InputPin->GetPinPath(), false, false)) {
 						Stats.Links++;
 					} else {
+						UE_LOG(LogReflection, Verbose, TEXT("\"%s\" wouldn't link to \"%s\""), *OutputPin->GetPinPath(), *InputPin->GetPinPath());
+
 						Stats.FailedLinks++;
 					}
 				}
@@ -2038,6 +2281,8 @@ void FRigVMGraphReconstruction::CreateExecution(const TArray<FUObjectJsonValueEx
 				if (Controller->AddLink(OutputPin->GetPinPath(), InputPin->GetPinPath(), false, false)) {
 					Stats.Links++;
 				} else {
+					UE_LOG(LogReflection, Verbose, TEXT("\"%s\" wouldn't link to \"%s\""), *OutputPin->GetPinPath(), *InputPin->GetPinPath());
+
 					Stats.FailedLinks++;
 				}
 			}
