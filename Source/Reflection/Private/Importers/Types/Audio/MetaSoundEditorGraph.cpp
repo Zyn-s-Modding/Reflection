@@ -110,7 +110,11 @@ namespace {
 
 			/* Registered before this one's graph is drawn, which looks each of them up by class key
 			 * to show its pins (and otherwise warns it may fail to build) */
+#if UE5_7_BEYOND
+			if (!Reference->IsRegistered()) Reference->UpdateAndRegisterForExecution();
+#else
 			if (!Reference->IsRegistered()) Reference->RegisterGraphWithFrontend();
+#endif
 		}
 
 		if (Asset->GetGraph() != nullptr) return;

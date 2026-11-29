@@ -272,8 +272,8 @@ namespace {
 		Graph->AddNode(Node, false, false);
 
 		auto AddPin = [&](EEdGraphPinDirection Direction, FName Name, const FNiagaraTypeDefinition& Type) {
-			auto& Signature = Direction == EGPD_Input ? Node->Signature.Inputs : Node->Signature.Outputs;
-			Signature.Emplace(Type, Name);
+			if (Direction == EGPD_Input) Node->Signature.Inputs.Emplace(Type, Name);
+			else Node->Signature.Outputs.Emplace(Type, Name);
 			return Node->CreatePin(Direction, UEdGraphSchema_Niagara::TypeDefinitionToPinType(Type), Name);
 		};
 		const auto& Int = FNiagaraTypeDefinition::GetIntDef();

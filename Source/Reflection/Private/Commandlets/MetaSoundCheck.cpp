@@ -161,9 +161,15 @@ namespace {
 		Options.bRegisterDependencies = true;
 		Options.bAutoUpdate = !bCooked;
 		Options.bAutoUpdateLogWarningOnDroppedConnection = true;
+#if UE5_7_BEYOND
+		Source->UpdateAndRegisterForExecution(Options);
+
+		const bool bHasGraph = FMetasoundFrontendRegistryContainer::Get()->GetGraph(Source->GetGraphRegistryKey()).IsValid();
+#else
 		Source->RegisterGraphWithFrontend(Options);
 
 		const bool bHasGraph = FMetasoundFrontendRegistryContainer::Get()->GetGraph(Source->GetRegistryKey()).IsValid();
+#endif
 		UE_LOG(LogReflectMetaSound, Display, TEXT("registered %s (%s): runtime graph %s"), *Source->GetName(),
 			bCooked ? TEXT("as a cooked game would, no auto-update") : TEXT("as the editor does"), bHasGraph ? TEXT("built") : TEXT("missing"));
 

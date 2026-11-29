@@ -70,6 +70,7 @@ public:
 	static inline FString DnaPosesURL = TEXT("/api/export/dnaposes");
 	static inline FString DnaMorphsURL = TEXT("/api/export/dnamorphs");
 	static inline FString CurveMappingURL = TEXT("/api/export/curvemapping");
+	static inline FString ReconstructedMaterialURL = TEXT("/api/export/material/reconstructed");
 
 	class REFLECTION_API Export {
 	public:
@@ -115,6 +116,8 @@ public:
 		/* The arithmetic a curve expression asset drives its curves with, which cooking leaves
 		 * only as compiled instructions */
 		static TSharedPtr<FJsonObject> GetCurveExpressionsBlocking(const FString& Path);
+
+		static TSharedPtr<FJsonObject> GetReconstructedMaterialBlocking(const FString& Path);
 
 		/* The typeface a font face carries. Everything else about one is a property; this is the
 		 * font itself, and nothing else brings it over. */

@@ -76,6 +76,11 @@ protected:
 	 * editor only data from there on. Null for a material function. */
 	static void PruneMissingMaterialAttributes(UObject* Parent, UObject* MaterialData = nullptr);
 
+	/* Relinks every function call to the function it names. The pins come off the function in
+	 * whatever order this engine lists them, so the wiring is carried over by input and output id
+	 * rather than by position. */
+	static void RebuildFunctionCalls(UObject* Parent, UObject* MaterialData = nullptr);
+
 	/* Offers a node this engine has no class for around the substitute registry. See
 	 * MaterialNodeSubstitute.h; the substitutes themselves are a file each under Graph/Substitutes. */
 	static UMaterialExpression* CreateSubstituteExpression(FMaterialSubstituteContext& Context);

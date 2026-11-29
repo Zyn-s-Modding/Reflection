@@ -310,7 +310,11 @@ namespace {
 		if (Interface == nullptr) return false;
 
 		TArray<FNiagaraFunctionSignature> Functions;
+#if UE5_7_BEYOND
+		Interface->GetFunctionSignatures(Functions);
+#else
 		Interface->GetFunctions(Functions);
+#endif
 		const auto Offered = [&Functions](const FNiagaraFunctionSignature& Sig) {
 			return Functions.ContainsByPredicate([&Sig](const FNiagaraFunctionSignature& Here) { return Here.EqualsIgnoringSpecifiers(Sig); });
 		};

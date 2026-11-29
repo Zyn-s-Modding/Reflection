@@ -76,6 +76,11 @@
 			"Optional": true
 		},
 		{
+			"Name": "Metasound",
+			"Enabled": true,
+			"Optional": true
+		},
+		{
 			"Name": "CurveExpression",
 			"Enabled": true,
 			"Optional": true

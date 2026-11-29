@@ -450,6 +450,7 @@ int32 IControlRigImporter::ConstructHierarchy(UControlRigBlueprint* Blueprint) c
 				return Controller->AddCurve(Description.Key.Name, Value, false, false).IsValid();
 			}
 
+#if !UE5_7_BEYOND
 			case ERigElementType::RigidBody: {
 				FRigRigidBodySettings Settings;
 				const FUObjectJsonValueExport Fields = Description.Json.GetObject(TEXT("Settings"));
@@ -458,6 +459,7 @@ int32 IControlRigImporter::ConstructHierarchy(UControlRigBlueprint* Blueprint) c
 				}
 				return Controller->AddRigidBody(Description.Key.Name, Description.Parent, Settings, Transform, false, false).IsValid();
 			}
+#endif
 
 			case ERigElementType::Reference:
 				return Controller->AddReference(Description.Key.Name, Description.Parent, FRigReferenceGetWorldTransformDelegate(), false).IsValid();
@@ -559,7 +561,7 @@ int32 IControlRigImporter::ConstructHierarchy(UControlRigBlueprint* Blueprint) c
 				continue;
 			}
 
-			if (Parent.Key != Description.Parent && !Controller->AddParent(Description.Key, Parent.Key, 0.f, false, false)) {
+			if (Parent.Key != Description.Parent && !Controller->AddParent(Description.Key, Parent.Key, 0.f, false)) {
 				MissingConstraints++;
 				continue;
 			}
@@ -655,19 +657,28 @@ void IControlRigImporter::ConstructGraph(UControlRigBlueprint* Blueprint) const 
 	UE_LOG(LogReflection, Log, TEXT("\"%s\" rebuilt %d nodes, %d links and %d pin defaults from %d instructions"),
 		*GetAssetName(), Stats.Nodes, Stats.Links, Stats.Defaults, Stats.Instructions);
 
-	/* Collapsed nodes and function references are compiled away long before the VM exists, so what
-	 * comes back is the graph the VM runs rather than the one that was drawn */
-	FImportIssues::Report(
-		EImportIssue::Data,
-		TEXT("The rig's graph was rebuilt from its bytecode"),
-		FString::Printf(
-			TEXT("%d nodes, %d links and %d pin defaults, out of %d instructions. A cook keeps only the compiled VM, so collapsed nodes and function references come back as the nodes they were compiled into, and comments and node positions are gone."),
-			Stats.Nodes,
-			Stats.Links,
-			Stats.Defaults,
-			Stats.Instructions
-		)
-	);
+	/* How often a node may run before the editor warns is a display setting, and editor only data
+	 * doesn't survive a cook. A loop over the rig's own elements runs once per element it visits,
+	 * so a hierarchy larger than the default limit is what the limit has to cover. */
+	bool bHasLoop = false;
+
+	if (const URigVMGraph* Model = Blueprint->GetModel()) {
+		for (const URigVMNode* Node : Model->GetNodes()) {
+			if (Node->IsLoopNode()) {
+				bHasLoop = true;
+
+				break;
+			}
+		}
+	}
+
+	if (bHasLoop) {
+		if (const URigHierarchy* Hierarchy = RigHierarchyOf(Blueprint)) {
+			FRigVMEdGraphDisplaySettings& DisplaySettings = static_cast<IRigVMAssetInterface*>(Blueprint)->GetRigGraphDisplaySettings();
+
+			DisplaySettings.NodeRunLimit = FMath::Max(DisplaySettings.NodeRunLimit, Hierarchy->Num());
+		}
+	}
 
 	if (Stats.MissingFunctions.Num() > 0) {
 		FImportIssues::Report(

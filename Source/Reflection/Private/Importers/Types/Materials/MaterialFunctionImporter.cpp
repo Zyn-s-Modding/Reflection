@@ -58,15 +58,26 @@ bool IMaterialFunctionImporter::Import() {
 	/* Map out each expression for easier access */
 	ConstructExpressions(ExpressionContainer);
 
-	/* If Missing Material Data */
+	/* A cook strips a function's graph along with every editor-only property, so a cooked shell has
+	 * nothing to build from. What the asset registry kept of its settings still lands on it, which
+	 * leaves a function that callers resolve against with its library category and preview intact. */
 	if (ExpressionContainer->Num() == 0) {
-		ReportMaterialDataMissing();
+		GetObjectSerializer()->DeserializeObjectProperties(GetAssetData(), MaterialFunction);
 
-		/* Kept as it was before the finish moved to the end: the empty function is still written */
+		FImportIssues::Report(
+			EImportIssue::Data,
+			TEXT("The cook stripped the function's graph"),
+			FString::Printf(
+				TEXT("'%s' was imported with the settings the asset registry kept, but its inputs, outputs and body only exist inlined into the materials that call it."),
+				*GetAssetName())
+		);
+
+		MaterialFunction->PreEditChange(nullptr);
 		MaterialFunction->PostEditChange();
+
 		Save();
 
-		return false;
+		return true;
 	}
 
 	/* Iterate through all the expressions, and set properties */
@@ -77,6 +88,7 @@ bool IMaterialFunctionImporter::Import() {
 
 	/* Everything is wired by this point, which is what dropping an output needs */
 	PruneMissingMaterialAttributes(MaterialFunction);
+	RebuildFunctionCalls(MaterialFunction);
 
 	/* Expressions built by hand leave these two caches stale, and the engine only refills them in
 	 * PostLoad or ForceRecompileForRendering. DependentFunctionExpressionCandidates is the one that

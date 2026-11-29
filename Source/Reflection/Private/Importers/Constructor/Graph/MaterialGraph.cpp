@@ -10,6 +10,7 @@
 #include "Materials/MaterialExpressionReroute.h"
 #include "Materials/MaterialExpressionGetMaterialAttributes.h"
 #include "Materials/MaterialExpressionSetMaterialAttributes.h"
+#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 /* FCustomPrimitiveData, for how many data floats this engine gives a primitive */
 #include "SceneTypes.h"
 #include "Engine/EngineUtilities.h"
@@ -683,6 +684,103 @@ void IMaterialGraph::PruneMissingMaterialAttributes(UObject* Parent, UObject* Ma
 			if (OutputIndex == INDEX_NONE) {
 				Connection.Disconnect();
 
+				return;
+			}
+
+			Connection.SetOutputIndex(OutputIndex);
+		});
+	}
+}
+
+void IMaterialGraph::RebuildFunctionCalls(UObject* Parent, UObject* MaterialData) {
+	TMap<UObject*, TArray<int32>> OutputRemaps;
+	TSet<UObject*> Objects;
+
+	Objects.Add(Parent);
+	Objects.Add(MaterialData);
+	Objects.Remove(nullptr);
+
+	ForEachExpression(Parent, [&OutputRemaps, &Objects](UMaterialExpression* Expression) {
+		if (Expression == nullptr) {
+			return;
+		}
+
+		Objects.Add(Expression);
+
+		UMaterialExpressionMaterialFunctionCall* Call = Cast<UMaterialExpressionMaterialFunctionCall>(Expression);
+
+		if (Call == nullptr || Call->MaterialFunction == nullptr) {
+			return;
+		}
+
+		TMap<FGuid, FExpressionInput> Connections;
+
+		for (const FFunctionExpressionInput& Input : Call->FunctionInputs) {
+			if (Input.ExpressionInputId.IsValid() && Input.Input.Expression != nullptr) {
+				Connections.Add(Input.ExpressionInputId, Input.Input);
+			}
+		}
+
+		TArray<FGuid> OutputIds;
+
+		for (const FFunctionExpressionOutput& Output : Call->FunctionOutputs) {
+			OutputIds.Add(Output.ExpressionOutputId);
+		}
+
+		Call->UpdateFromFunctionResource();
+
+		for (FFunctionExpressionInput& Input : Call->FunctionInputs) {
+			const FExpressionInput* Connection = Connections.Find(Input.ExpressionInputId);
+
+			if (Connection == nullptr) {
+				continue;
+			}
+
+			const FName InputName = Input.Input.InputName;
+			Input.Input = *Connection;
+			Input.Input.InputName = InputName;
+		}
+
+		if (OutputIds.Num() == 0) {
+			return;
+		}
+
+		TArray<int32> Remap;
+		Remap.Init(INDEX_NONE, OutputIds.Num());
+		bool bMoved = false;
+
+		for (int32 OldIndex = 0; OldIndex < OutputIds.Num(); OldIndex++) {
+			for (int32 NewIndex = 0; NewIndex < Call->FunctionOutputs.Num(); NewIndex++) {
+				if (Call->FunctionOutputs[NewIndex].ExpressionOutputId == OutputIds[OldIndex]) {
+					Remap[OldIndex] = NewIndex;
+					break;
+				}
+			}
+
+			bMoved |= Remap[OldIndex] != OldIndex;
+		}
+
+		if (bMoved) {
+			OutputRemaps.Add(Call, MoveTemp(Remap));
+		}
+	});
+
+	if (OutputRemaps.Num() == 0) {
+		return;
+	}
+
+	for (UObject* Object : Objects) {
+		ForEachConnection(Object, [&OutputRemaps](const FGraphConnection& Connection) {
+			const TArray<int32>* Remap = OutputRemaps.Find(Connection.GetExpression());
+
+			if (Remap == nullptr || !Remap->IsValidIndex(Connection.GetOutputIndex())) {
+				return;
+			}
+
+			const int32 OutputIndex = (*Remap)[Connection.GetOutputIndex()];
+
+			if (OutputIndex == INDEX_NONE) {
+				Connection.Disconnect();
 				return;
 			}
 

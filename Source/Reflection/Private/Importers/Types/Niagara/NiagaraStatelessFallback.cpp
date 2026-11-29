@@ -261,8 +261,14 @@ namespace {
 	}
 
 	void SetLink(UNiagaraNodeFunctionCall& Node, const UNiagaraScriptVariable& Input, FName Name) {
+#if UE5_7_BEYOND
+		const FNiagaraVariableBase Linked(Input.Variable.GetType(), Name);
+		const TSet<FNiagaraVariableBase> Known{Linked};
+		FNiagaraStackGraphUtilities::SetLinkedParameterValueForFunctionInput(OverrideInput(Node, Input), Linked, Known);
+#else
 		const TSet<FNiagaraVariable> Known{FNiagaraVariable(Input.Variable.GetType(), Name)};
 		FNiagaraStackGraphUtilities::SetLinkedValueHandleForFunctionInput(OverrideInput(Node, Input), FNiagaraParameterHandle(Name), Known);
+#endif
 	}
 
 	/* The type a 6.0 distribution's ParameterBinding says its parameter is
@@ -1650,7 +1656,11 @@ bool FNiagaraStatelessFallback::Convert(UNiagaraSystem& System, const FJsonObjec
 		Emitter->SetUniqueEmitterName(UniqueName.IsEmpty() ? Name.ToString() : UniqueName);
 		UNiagaraEmitterFactoryNew::InitializeEmitter(Emitter, false);
 		Source->Object = Emitter;
+#if UE5_7_BEYOND
+		Handle->SetInstance(FVersionedNiagaraEmitter(Emitter, Emitter->GetExposedVersion().VersionGuid));
+#else
 		Handle->GetInstance() = FVersionedNiagaraEmitter(Emitter, Emitter->GetExposedVersion().VersionGuid);
+#endif
 		ConvertEmitter(*Emitter, *EmitterProperties, Exports, Serializer, Unmapped);
 		++Converted;
 	}

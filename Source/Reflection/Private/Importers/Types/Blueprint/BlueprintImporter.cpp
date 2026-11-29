@@ -418,6 +418,11 @@ int32 IBlueprintImporter::ConstructBody() {
 		UE_LOG(LogReflection, Display, TEXT("%d thing(s) the editor knew were kept through the cook and said again"), Said);
 	}
 
+	/* After what the cook kept, so a function it already marked is where the marking starts from */
+	if (const int32 Safe = FBlueprintCookedMetaData::InferThreadSafety(Blueprint); Safe > 0) {
+		UE_LOG(LogReflection, Display, TEXT("%d function(s) called from a thread safe graph were marked thread safe"), Safe);
+	}
+
 	/* A graph is only worth compiling once there is something in it */
 	if (Laid > 0) {
  		CompileBlueprintGuarded(Blueprint, EBlueprintCompileOptions::SkipGarbageCollection);

@@ -528,6 +528,24 @@ bool FTextureCreator::BuildSourceFromRawMip(UTexture* Texture, const TArray<uint
 	 * came through, so walk the chain until it fits rather than decoding at the wrong size. */
 	FTextureCookedLayout Mip = Cooked;
 
+	/* A virtual texture comes down decoded, as BGRA8 at the cooked size: its pixels are tiles in a
+	 * chunk table, not a mip that could be sent as it sits. No encoded mip is ever larger than the
+	 * top one, so a payload of exactly four bytes a pixel is only ever this. */
+	const int64 DecodedPayload = static_cast<int64>(Cooked.SizeX) * Cooked.SizeY * Cooked.SizeZ * 4;
+
+	if (Data.Num() != Cooked.GetEncodedSize() && Data.Num() == DecodedPayload) {
+		Texture->Source.Init(Cooked.SizeX, Cooked.SizeY, Cooked.SizeZ, 1, TSF_BGRA8, Data.GetData());
+
+		if (Texture->LODGroup == 255) {
+			Texture->LODGroup = TEXTUREGROUP_World;
+		}
+
+		Texture->UpdateResource();
+		FlushRenderingCommands();
+
+		return true;
+	}
+
 	/* The size has to land exactly. Settling for "big enough" would happily decode the wrong mip
 	 * at the wrong dimensions and hand back a plausible looking asset full of noise. */
 	while (Data.Num() != Mip.GetEncodedSize()) {

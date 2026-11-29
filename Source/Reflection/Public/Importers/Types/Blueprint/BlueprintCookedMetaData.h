@@ -23,4 +23,11 @@ struct REFLECTION_API FBlueprintCookedMetaData {
 	 * the pin for that itself. The class carries it as a parameter like any other, so what says it
 	 * is one is the metadata naming it. */
 	static TMap<FString, FString> WorldContexts(FUObjectExportContainer* Container);
+
+	/* Marks as thread safe every function of the blueprint's own that a thread safe graph calls.
+	 *
+	 * Whether a function may run off the game thread is editor metadata, and a cook keeps it only
+	 * sometimes. A thread safe graph can only call thread safe functions, so whatever one calls
+	 * must have been one in the asset that compiled. Answers how many were marked. */
+	static int32 InferThreadSafety(UBlueprint* Blueprint);
 };

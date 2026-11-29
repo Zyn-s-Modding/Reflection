@@ -19,6 +19,28 @@
 #include "Materials/MaterialExpressionTextureBase.h"
 #include "Engine/Texture.h"
 #include "Settings/ReflectionSettings.h"
+#include "Modules/Cloud/Cloud.h"
+#include "Engine/Log.h"
+
+#if ENGINE_UE5
+#include "Materials/MaterialExpressionSetMaterialAttributes.h"
+#include "Materials/MaterialAttributeDefinitionMap.h"
+#endif
+
+static bool HasExpressionList(const TSharedPtr<FJsonObject>& Properties) {
+	if (!Properties.IsValid()) return false;
+
+	const TArray<TSharedPtr<FJsonValue>>* Expressions = nullptr;
+	const TSharedPtr<FJsonObject>* ExpressionCollection = nullptr;
+
+	if (Properties->TryGetObjectField(TEXT("ExpressionCollection"), ExpressionCollection)) {
+		(*ExpressionCollection)->TryGetArrayField(TEXT("Expressions"), Expressions);
+	} else {
+		Properties->TryGetArrayField(TEXT("Expressions"), Expressions);
+	}
+
+	return Expressions != nullptr && Expressions->Num() > 0;
+}
 
 #if ENGINE_UE5
 class UMaterialAccessor final : public UMaterial {
@@ -67,6 +89,29 @@ bool IMaterialImporter::Import() {
 	FUObjectExportContainer* ExpressionContainer = new FUObjectExportContainer();
 	TSharedPtr<FJsonObject> Props = FindMaterialData(GetAssetType(), ExpressionContainer);
 
+	if (!HasExpressionList(Props) && Cloud::Status::IsOpened()) {
+		const FString Path = GetPackage()->GetPathName();
+		const TSharedPtr<FJsonObject> Reconstructed = Cloud::Export::GetReconstructedMaterialBlocking(Path);
+		const TArray<TSharedPtr<FJsonValue>>* ReconstructedExports = nullptr;
+
+		if (Reconstructed.IsValid() && Reconstructed->TryGetArrayField(TEXT("exports"), ReconstructedExports) && ReconstructedExports->Num() > 0) {
+			GetContainer()->Append(*ReconstructedExports);
+
+			delete ExpressionContainer;
+			ExpressionContainer = new FUObjectExportContainer();
+			Props = FindMaterialData(GetAssetType(), ExpressionContainer);
+
+			const TArray<TSharedPtr<FJsonValue>>* Warnings = nullptr;
+			if (Reconstructed->TryGetArrayField(TEXT("warnings"), Warnings)) {
+				for (const TSharedPtr<FJsonValue>& Warning : *Warnings) {
+					UE_LOG(LogReflection, Warning, TEXT("Reconstructed material %s: %s"), *Path, *Warning->AsString());
+				}
+			}
+
+			UE_LOG(LogReflection, Log, TEXT("Reconstructed material %s from its shaders (%d expressions)"), *Path, ExpressionContainer->Num());
+		}
+	}
+
 	/* Whatever would be built out of a list with holes in it is not this material */
 	if (HasNullExpressions(Props)) {
 		ReportNullExpressions();
@@ -97,6 +142,27 @@ bool IMaterialImporter::Import() {
 
 	/* Iterate through all the expressions, and set properties */
 	PropagateExpressions(ExpressionContainer);
+
+#if ENGINE_UE5
+	for (FUObjectExport* Export : ExpressionContainer->Exports) {
+		UMaterialExpressionSetMaterialAttributes* Set = Export->Get<UMaterialExpressionSetMaterialAttributes>();
+		const TArray<TSharedPtr<FJsonValue>>* Names = nullptr;
+
+		if (Set == nullptr || !Export->GetProperties()->TryGetArrayField(TEXT("AttributeSetNames"), Names)) continue;
+
+		Set->AttributeSetTypes.Reset();
+
+		for (const TSharedPtr<FJsonValue>& Name : *Names) {
+			const int64 Property = StaticEnum<EMaterialProperty>()->GetValueByNameString(TEXT("MP_") + Name->AsString());
+
+			Set->AttributeSetTypes.Add(Property != INDEX_NONE ? FMaterialAttributeDefinitionMap::GetID(static_cast<EMaterialProperty>(Property)) : FGuid());
+		}
+
+		while (Set->Inputs.Num() < Set->AttributeSetTypes.Num() + 1) {
+			Set->Inputs.AddDefaulted();
+		}
+	}
+#endif
 
 	/* A cooked material keeps what it samples only in its cached expression data: the texture
 	 * expressions themselves come back holding nothing. Where there is one of each, the one
@@ -193,6 +259,7 @@ bool IMaterialImporter::Import() {
 
 	/* Everything is wired by this point, which is what dropping an output needs */
 	PruneMissingMaterialAttributes(Material, EditorOnlyData);
+	RebuildFunctionCalls(Material, EditorOnlyData);
 
 	/* Handle edit changes, and add it to the content browser */
 	/* Compiled and saved once, at the end, when the graph is whole */

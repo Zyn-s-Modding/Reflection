@@ -7,6 +7,7 @@
 #include "EdGraph/EdGraph.h"
 #include "EdGraphSchema_K2.h"
 #include "Engine/Blueprint.h"
+#include "K2Node_CallFunction.h"
 #include "K2Node_CustomEvent.h"
 #include "K2Node_Event.h"
 #include "K2Node_FunctionEntry.h"
@@ -243,4 +244,75 @@ int32 FBlueprintCookedMetaData::Apply(UBlueprint* Blueprint, FUObjectExportConta
 	}
 
 	return Said;
+}
+
+int32 FBlueprintCookedMetaData::InferThreadSafety(UBlueprint* Blueprint) {
+#if ENGINE_UE5
+	if (Blueprint == nullptr) return 0;
+
+	TMap<FName, UEdGraph*> Own;
+
+	for (UEdGraph* Graph : Blueprint->FunctionGraphs) {
+		if (Graph != nullptr) Own.Add(Graph->GetFName(), Graph);
+	}
+
+	const UClass* Parent = Blueprint->ParentClass;
+
+	/* Where it starts: graphs already said to be thread safe, and overrides of a function the
+	 * parent declares thread safe, which the override is held to whatever its own entry says */
+	TArray<UEdGraph*> Pending;
+	TSet<UEdGraph*> Safe;
+
+	for (const TPair<FName, UEdGraph*>& One : Own) {
+		const UK2Node_FunctionEntry* Entered = FBlueprintGraphs::EntryOf(One.Value);
+
+		if (Entered == nullptr) continue;
+
+		const UFunction* Overridden = Parent != nullptr ? Parent->FindFunctionByName(One.Key) : nullptr;
+
+		if (Entered->MetaData.bThreadSafe || (Overridden != nullptr && Overridden->HasMetaData(FBlueprintMetadata::MD_ThreadSafe))) {
+			Safe.Add(One.Value);
+			Pending.Add(One.Value);
+		}
+	}
+
+	const UClass* Skeleton = Blueprint->SkeletonGeneratedClass;
+	const UClass* Generated = Blueprint->GeneratedClass;
+
+	int32 Marked = 0;
+
+	while (Pending.Num() > 0) {
+		const UEdGraph* Graph = Pending.Last();
+		Pending.RemoveAt(Pending.Num() - 1);
+
+		for (const UEdGraphNode* Node : Graph->Nodes) {
+			const UK2Node_CallFunction* Call = Cast<UK2Node_CallFunction>(Node);
+
+			if (Call == nullptr) continue;
+
+			/* Only the blueprint's own functions, which are the only ones this import decides about */
+			const UClass* On = Call->FunctionReference.GetMemberParentClass();
+
+			if (!Call->FunctionReference.IsSelfContext() && On != nullptr && On != Skeleton && On != Generated) continue;
+
+			UEdGraph** Called = Own.Find(Call->FunctionReference.GetMemberName());
+
+			if (Called == nullptr || Safe.Contains(*Called)) continue;
+
+			Safe.Add(*Called);
+			Pending.Add(*Called);
+
+			if (UK2Node_FunctionEntry* Entered = FBlueprintGraphs::EntryOf(*Called); Entered != nullptr && !Entered->MetaData.bThreadSafe) {
+				Entered->Modify();
+				Entered->MetaData.bThreadSafe = true;
+
+				Marked++;
+			}
+		}
+	}
+
+	return Marked;
+#else
+	return 0;
+#endif
 }

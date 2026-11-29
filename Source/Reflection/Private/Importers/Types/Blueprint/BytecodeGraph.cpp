@@ -4149,7 +4149,7 @@ bool FBytecodeGraph::Place(const FUObjectJsonValueExport& Statement) {
 
 	/* Storing into a local the compiler made is not a node: it is where a call put what it
 	 * returned, so the local stands for that pin from here on */
-	if (Token == TEXT("EX_Let") || Token == TEXT("EX_LetBool") || Token == TEXT("EX_LetObj") || Token == TEXT("EX_LetWeakObjPtr")) {
+	if (Token == TEXT("EX_Let") || Token == TEXT("EX_LetBool") || Token == TEXT("EX_LetObj") || Token == TEXT("EX_LetWeakObjPtr") || Token == TEXT("EX_LetDelegate") || Token == TEXT("EX_LetMulticastDelegate")) {
 		const FUObjectJsonValueExport Variable = Statement.GetObject(TEXT("Variable"));
 
 		/* Said before the expression is read, since a cast is built while reading one and what it

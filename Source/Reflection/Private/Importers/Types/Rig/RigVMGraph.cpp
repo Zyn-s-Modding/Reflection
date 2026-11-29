@@ -16,7 +16,11 @@
 #include "RigVMModel/Nodes/RigVMFunctionReferenceNode.h"
 #include "RigVMModel/Nodes/RigVMLibraryNode.h"
 #include "RigVMModel/RigVMFunctionLibrary.h"
+#if UE5_7_BEYOND
+#include "RigVMBlueprintLegacy.h"
+#else
 #include "RigVMBlueprint.h"
+#endif
 #include "Misc/PackageName.h"
 #include "Settings/Redirector.h"
 

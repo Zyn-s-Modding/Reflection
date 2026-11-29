@@ -263,6 +263,16 @@ TSharedPtr<FJsonObject> Cloud::Export::GetCurveExpressionsBlocking(const FString
 	return Response;
 }
 
+TSharedPtr<FJsonObject> Cloud::Export::GetReconstructedMaterialBlocking(const FString& Path) {
+	const TSharedPtr<FJsonObject> Response = Cloud::GetBlocking(ReconstructedMaterialURL, { { TEXT("path"), Path } }, {});
+
+	if (!Response.IsValid() || !Response->HasField(TEXT("exports"))) {
+		return nullptr;
+	}
+
+	return Response;
+}
+
 TSharedPtr<FJsonObject> Cloud::Export::GetCurveMappingBlocking() {
 	const TSharedPtr<FJsonObject> Response = Cloud::GetBlocking(CurveMappingURL, {}, {});
 
@@ -346,7 +356,32 @@ TArray<uint8> Cloud::Export::GetFontFaceBlocking(const FString& Path) {
 		return {};
 	}
 
-	return Response->GetContent();
+	const TArray<uint8>& Content = Response->GetContent();
+
+	const auto IsFontSignature = [&Content](const int32 Offset) {
+		if (Content.Num() < Offset + 4) return false;
+
+		const uint8* Tag = Content.GetData() + Offset;
+
+		return (Tag[0] == 0x00 && Tag[1] == 0x01 && Tag[2] == 0x00 && Tag[3] == 0x00)
+			|| FMemory::Memcmp(Tag, "OTTO", 4) == 0
+			|| FMemory::Memcmp(Tag, "true", 4) == 0
+			|| FMemory::Memcmp(Tag, "typ1", 4) == 0
+			|| FMemory::Memcmp(Tag, "ttcf", 4) == 0
+			|| FMemory::Memcmp(Tag, "wOFF", 4) == 0
+			|| FMemory::Memcmp(Tag, "wOF2", 4) == 0;
+	};
+
+	if (Content.Num() >= 8 && !IsFontSignature(0) && IsFontSignature(4)) {
+		int32 Length = 0;
+		FMemory::Memcpy(&Length, Content.GetData(), sizeof(int32));
+
+		if (Length > 0 && Length <= Content.Num() - 4) {
+			return TArray<uint8>(Content.GetData() + 4, Length);
+		}
+	}
+
+	return Content;
 }
 
 TArray<uint8> Cloud::Export::GetDnaBlocking(const FString& Path) {

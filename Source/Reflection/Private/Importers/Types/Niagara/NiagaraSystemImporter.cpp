@@ -48,7 +48,11 @@ namespace {
 		for (FNiagaraEmitterHandle& Handle : System->GetEmitterHandles()) {
 			if (Stateless != nullptr && Stateless->GetObjectPropertyValue_InContainer(&Handle) != nullptr) continue;
 
+#if UE5_7_BEYOND
+			FVersionedNiagaraEmitter Instance = Handle.GetInstance();
+#else
 			FVersionedNiagaraEmitter& Instance = Handle.GetInstance();
+#endif
 			if (Instance.Emitter == nullptr) {
 				const FName Name = Handle.GetName();
 				UNiagaraEmitter* Candidate = nullptr;
@@ -65,6 +69,9 @@ namespace {
 				}
 				if (!bAmbiguous && Candidate != nullptr) {
 					Instance.Emitter = Candidate;
+#if UE5_7_BEYOND
+					Handle.SetInstance(Instance);
+#endif
 					Restored++;
 				}
 			}
@@ -72,6 +79,9 @@ namespace {
 			if (Instance.Emitter != nullptr && Handle.GetEmitterData() == nullptr) {
 				const FGuid Exposed = Instance.Emitter->GetExposedVersion().VersionGuid;
 				if (!Instance.Version.IsValid()) Instance.Version = Exposed;
+#if UE5_7_BEYOND
+				Handle.SetInstance(Instance);
+#endif
 			}
 			if (Handle.GetEmitterData() == nullptr) Missing.Add(Handle.GetName().ToString());
 		}

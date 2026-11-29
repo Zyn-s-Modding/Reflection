@@ -19,6 +19,30 @@
 #include "Settings/Redirector.h"
 #include "Utilities/ContentBrowser.h"
 
+static FAutoConsoleCommand GReflectionImportFromPathCommand(
+	TEXT("Reflection.ImportFromPath"),
+	TEXT("Reflects each asset path given out of Cloud, the same way Reflect From Path does"),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Arguments) {
+		if (Arguments.Num() == 0) {
+			return;
+		}
+
+		if (!Cloud::Status::IsOpened() || !Cloud::EnsureMetadataBlocking()) {
+			UE_LOG(LogReflection, Error, TEXT("Reflection.ImportFromPath: Cloud is not running"));
+
+			return;
+		}
+
+		FImportIssues::Begin();
+
+		for (const FString& Path : Arguments) {
+			UE_LOG(LogReflection, Display, TEXT("Reflection.ImportFromPath \"%s\": %s"), *Path, TToolImportFromPath::Import(Path) ? TEXT("reflected") : TEXT("failed"));
+		}
+
+		FImportIssues::Finish();
+	})
+);
+
 void TToolImportFromPath::Execute() {
 	/* Nothing is asked of Cloud to put a list together, so it is not asked for until Reflect is */
 	TArray<FString> Paths;
