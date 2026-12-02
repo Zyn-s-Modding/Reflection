@@ -2777,7 +2777,10 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 			 * values written later. Without this a call by bare name finds nothing to be a name on and is left out. */
 			const bool bTargetLater = Target.Pin == nullptr && !Target.Wanted.IsEmpty();
 
-			const UClass* Against = bTargetLater ? DeclaredClassOf(Upon) : nullptr;
+			/* And looked up on that class as well where there is a pin, but one typed wider than the local
+			 * the call was written against: a value handed back as its base class, with the function on
+			 * the class it really is. */
+			const UClass* Against = bTargetLater || Target.Pin != nullptr ? DeclaredClassOf(Upon) : nullptr;
 
 			if (UK2Node* Node = PlaceCall(Inner, Target.Pin, Against != nullptr ? Against : ClassNamedBy(Upon))) {
 				if (bTargetLater) {
@@ -2812,13 +2815,17 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 				/* A member a blueprint declared names the class that holds it beside it */
 				FString Member;
 				SplitReference(Held.GetObject(TEXT("Owner")), Owner, Member);
+			} else if (Held.Has(TEXT("Outer")) && !Held.GetObject(TEXT("Outer")).GetString(TEXT("ObjectName")).StartsWith(TEXT("Function'"))) {
+				/* A property written out in full, as a 4.x cook writes one, is held by its class */
+				FString Member;
+				SplitReference(Held.GetObject(TEXT("Outer")), Owner, Member);
 			}
 
 			UClass* On = Owner.IsEmpty() ? nullptr : const_cast<UClass*>(FindClassByType(Owner));
 
 			/* A blueprint's class is only here once something has asked for it */
-			if (On == nullptr && !Owner.IsEmpty() && Held.Has(TEXT("Owner"))) {
-				BringInClass(Held.GetObject(TEXT("Owner")));
+			if (On == nullptr && !Owner.IsEmpty() && (Held.Has(TEXT("Owner")) || Held.Has(TEXT("Outer")))) {
+				BringInClass(Held.GetObject(Held.Has(TEXT("Owner")) ? TEXT("Owner") : TEXT("Outer")));
 
 				On = const_cast<UClass*>(FindClassByType(Owner));
 			}
@@ -3281,6 +3288,14 @@ UK2Node* FBytecodeGraph::PlaceCall(const FUObjectJsonValueExport& Expression, UE
 		Function = FindFunctionOn(On, Named);
 		LookedOn = On;
 
+		/* Made against a pin typed as a base class, where the local the call was written against was
+		 * declared as the class that has it. The wire is cast to that class when it is connected. */
+		if (Function == nullptr && Target != nullptr && Against != nullptr && Against != On
+		 && (On == nullptr || Against->IsChildOf(On))) {
+			Function = FindFunctionOn(Against, Named);
+			if (Function != nullptr) On = Against;
+		}
+
 		/* Called on nothing from a graph that overrides a native event, which hands the native class in as
 		 * what the call is against. The blueprint's own functions are not on that class, so a call to one
 		 * is looked for on the blueprint as well before it is given up on. */
@@ -3682,6 +3697,42 @@ UK2Node* FBytecodeGraph::PlaceCall(const FUObjectJsonValueExport& Expression, UE
 		}
 
 		Give(this->Read(Value), Pin);
+	}
+
+	/* A call whose answer is whatever class it was handed, such as Create Widget or Spawn Actor.
+	 *
+	 * The node retypes its answer when the class pin is changed in the editor, but a pin given its
+	 * value here never says it changed, so the answer stays the base class the function declares.
+	 * Whatever is then called on it, or read off it, is looked for on that base class and not found.
+	 * It is set here the way the node itself would set it. */
+	if (Function->HasMetaData(FBlueprintMetadata::MD_DynamicOutputType)) {
+		const FString Determines = Function->GetMetaData(FBlueprintMetadata::MD_DynamicOutputType);
+		const UEdGraphPin* ClassPin = Node->FindPin(FName(*Determines), EGPD_Input);
+
+		UClass* Handed = nullptr;
+
+		if (ClassPin != nullptr) {
+			if (ClassPin->LinkedTo.Num() > 0 && ClassPin->LinkedTo[0] != nullptr) {
+				Handed = Cast<UClass>(ClassPin->LinkedTo[0]->PinType.PinSubCategoryObject.Get());
+			} else if (const UBlueprint* Drawn = Cast<UBlueprint>(ClassPin->DefaultObject)) {
+				Handed = Drawn->GeneratedClass;
+			} else {
+				Handed = Cast<UClass>(ClassPin->DefaultObject);
+			}
+		}
+
+		if (Handed != nullptr) {
+			const FString Param = Function->GetMetaData(FBlueprintMetadata::MD_DynamicOutputParam);
+			const FName Answer = Param.IsEmpty() ? UEdGraphSchema_K2::PN_ReturnValue : FName(*Param);
+
+			if (UEdGraphPin* Out = Node->FindPin(Answer, EGPD_Output)) {
+				const UClass* Declared = Cast<UClass>(Out->PinType.PinSubCategoryObject.Get());
+
+				if (Declared != nullptr && Handed != Declared && Handed->IsChildOf(Declared)) {
+					Out->PinType.PinSubCategoryObject = Handed;
+				}
+			}
+		}
 	}
 
 	/* One node with several targets compiles to a call each, back to back. A call matching the one
