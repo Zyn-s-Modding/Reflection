@@ -2106,6 +2106,70 @@ void IAnimationBlueprintImporter::CreateGraph(const TSharedPtr<FJsonObject>& Ani
 
 	HandleNodeDeserialization(Container);
 	ShowBoundPins(AnimNodeProperties, Container);
+
+	/* Drawn as well where the ubergraph is what feeds it.
+	 *
+	 * Before property access, a pin driven by anything more than one variable read was cooked as a
+	 * handler that jumps into the ubergraph, works the value out there, and writes it onto the node
+	 * (an animation picked out of an array, say). The cook keeps no copy record for that, so nothing
+	 * above says the pin was ever drawn, and a hidden pin is somewhere no stretch can answer into:
+	 * the working out is left among the events and the node keeps the nothing it was cooked with,
+	 * which for a sequence player is an animation nobody has heard of. The writes say which members
+	 * they are, so every member the ubergraph writes on a node is drawn. */
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Statements = nullptr;
+
+		for (const TSharedPtr<FJsonValue>& Each : GetContainer()->JsonObjects) {
+			const TSharedPtr<FJsonObject> Export = Each.IsValid() && Each->Type == EJson::Object ? Each->AsObject() : nullptr;
+			FString Named;
+
+			if (Export.IsValid() && Export->TryGetStringField(TEXT("Name"), Named) && Named.StartsWith(TEXT("ExecuteUbergraph_"))
+				&& Export->TryGetArrayField(TEXT("ScriptBytecode"), Statements)) {
+				break;
+			}
+
+			Statements = nullptr;
+		}
+
+		TMap<FString, TArray<FName>> Written;
+
+		if (Statements != nullptr) {
+			for (const TSharedPtr<FJsonValue>& Each : *Statements) {
+				const TSharedPtr<FJsonObject> Statement = Each.IsValid() ? Each->AsObject() : nullptr;
+				FString Token;
+
+				if (!Statement.IsValid() || !Statement->TryGetStringField(TEXT("Token"), Token) || !Token.StartsWith(TEXT("EX_Let"))) continue;
+
+				const FUObjectJsonValueExport Variable = FUObjectJsonValueExport(Statement).GetObject(TEXT("Variable"));
+
+				if (Variable.GetString(TEXT("Token")) != TEXT("EX_StructMemberContext")) continue;
+
+				FString Owner, Member;
+				ReadStructMemberContext(Variable, Owner, Member);
+
+				if (!Owner.IsEmpty() && !Member.IsEmpty()) Written.FindOrAdd(Owner).AddUnique(FName(*Member));
+			}
+		}
+
+		for (const FUObjectExport* NodeExport : Container->Exports) {
+			UAnimGraphNode_Base* Node = Cast<UAnimGraphNode_Base>(NodeExport->Object);
+			const TArray<FName>* Members = Node != nullptr ? Written.Find(NodeExport->GetName().ToString()) : nullptr;
+
+			if (Members == nullptr) continue;
+
+			bool bAny = false;
+
+			for (const FName Member : *Members) {
+				if (Expose(Node, Member)) {
+					bAny = true;
+
+					UE_LOG(LogReflection, Display, TEXT("\"%s\" has %s worked out in the ubergraph, so its pin is drawn"), *NodeExport->GetName().ToString(), *Member.ToString());
+				}
+			}
+
+			if (bAny) Node->ReconstructNode();
+		}
+	}
 	ConnectAnimGraphNodes(Container, AnimGraph);
 	AutoLayoutAnimGraphNodes(Container->Exports);
 	DrawBindings(Container);

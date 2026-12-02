@@ -1,6 +1,8 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Constructor/ImportIssues.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimNodeBase.h"
 #include "Engine/Compatibility.h" /* LeftInline and friends */
 
 #include "Engine/Log.h"
@@ -280,6 +282,10 @@ void FImportIssues::Clear() {
 	GPending.Reset();
 }
 
+void FImportIssues::Forget(const FString& Path) {
+	GAssets.RemoveAll([&Path](const TSharedPtr<FImportIssueAsset>& Asset) { return Asset->Path == Path; });
+}
+
 #undef LOCTEXT_NAMESPACE
 
 namespace {
@@ -430,6 +436,25 @@ TSharedPtr<FJsonValue> FImportIssues::AliasedValue(const UStruct* Type, const FS
 	return nullptr;
 }
 
+namespace {
+	/* An animation graph node is written with the values of the node it runs inline, and those are
+	 * read into the node struct it holds (see UObjectSerializer::DeserializeObjectProperties) */
+	bool PlacedInAnimNode(const UStruct* Type, const FName Key) {
+		for (TFieldIterator<FStructProperty> It(Type); It; ++It) {
+			const UScriptStruct* Held = It->Struct;
+			if (Held != nullptr && Held->IsChildOf(FAnimNode_Base::StaticStruct()) && Held->FindPropertyByName(Key) != nullptr) return true;
+		}
+		return false;
+	}
+
+	/* The nodes an animation blueprint's class runs, which its compiler makes again from the anim
+	 * graph that the importer rebuilds out of these very values */
+	bool IsCompiledAnimNode(const UStruct* Type, const FString& Key) {
+		const UClass* Class = Cast<UClass>(Type);
+		return Class != nullptr && Class->IsChildOf(UAnimInstance::StaticClass()) && Key.StartsWith(TEXT("AnimGraphNode_"));
+	}
+}
+
 void FImportIssues::ReportUnplacedFields(const UStruct* Type, const FJsonObject& Fields) {
 	if (Type == nullptr) return;
 
@@ -456,6 +481,7 @@ void FImportIssues::ReportUnplacedFields(const UStruct* Type, const FJsonObject&
 		if (Type->FindPropertyByName(FName(*(Key + TEXT("_DEPRECATED")))) != nullptr) continue;
 		if (IsHandled(Type, Key)) continue;
 		if (FRRedirects::PlacesField(Type, Key)) continue;
+		if (IsCompiledAnimNode(Type, Key) || PlacedInAnimNode(Type, FName(*Key))) continue;
 		if (const FString* By = RebuiltBy(Type, Key)) {
 			Rebuilt.AddUnique(Key);
 			if (!By->IsEmpty()) RebuiltBy_.AddUnique(*By);

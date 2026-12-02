@@ -22,9 +22,12 @@
 #include "Modules/Cloud/Cloud.h"
 #include "Engine/Log.h"
 
-#if ENGINE_UE5
 #include "Materials/MaterialExpressionSetMaterialAttributes.h"
+#if ENGINE_UE5
 #include "Materials/MaterialAttributeDefinitionMap.h"
+#else
+/* UE4 keeps the attribute map beside the material shader code */
+#include "MaterialShared.h"
 #endif
 
 static bool HasExpressionList(const TSharedPtr<FJsonObject>& Properties) {
@@ -182,8 +185,17 @@ bool IMaterialImporter::Import() {
 	/* Iterate through all the expressions, and set properties */
 	PropagateExpressions(ExpressionContainer);
 
+	/* Pins named by attribute (UE5's AttributeSetNames, which a rebuilt graph also writes) are
+	 * turned into the GUIDs this engine keys them by. A 4.x node builds a pin for every input past
+	 * the first from AttributeSetTypes, so one left empty is read past its end when the graph opens. */
 #if ENGINE_UE5
+	const UEnum* MaterialPropertyEnum = StaticEnum<EMaterialProperty>();
+#else
+	const UEnum* MaterialPropertyEnum = FindObject<UEnum>(ANY_PACKAGE, TEXT("EMaterialProperty"), true);
+#endif
 	for (FUObjectExport* Export : ExpressionContainer->Exports) {
+		if (MaterialPropertyEnum == nullptr) break;
+
 		UMaterialExpressionSetMaterialAttributes* Set = Export->Get<UMaterialExpressionSetMaterialAttributes>();
 		const TArray<TSharedPtr<FJsonValue>>* Names = nullptr;
 
@@ -192,7 +204,7 @@ bool IMaterialImporter::Import() {
 		Set->AttributeSetTypes.Reset();
 
 		for (const TSharedPtr<FJsonValue>& Name : *Names) {
-			const int64 Property = StaticEnum<EMaterialProperty>()->GetValueByNameString(TEXT("MP_") + Name->AsString());
+			const int64 Property = MaterialPropertyEnum->GetValueByNameString(TEXT("MP_") + Name->AsString());
 
 			Set->AttributeSetTypes.Add(Property != INDEX_NONE ? FMaterialAttributeDefinitionMap::GetID(static_cast<EMaterialProperty>(Property)) : FGuid());
 		}
@@ -201,7 +213,6 @@ bool IMaterialImporter::Import() {
 			Set->Inputs.AddDefaulted();
 		}
 	}
-#endif
 
 	/* A cooked material keeps what it samples only in its cached expression data: the texture
 	 * expressions themselves come back holding nothing. Where there is one of each, the one

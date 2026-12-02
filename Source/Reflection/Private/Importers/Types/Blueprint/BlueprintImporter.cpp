@@ -31,6 +31,7 @@
 #include "Kismet2/KismetEditorUtilities.h"
 
 #include "Engine/SCS_Node.h"
+#include "Components/SceneComponent.h"
 #include "Engine/LevelScriptActor.h"
 #include "Engine/InheritableComponentHandler.h"
 #include "Importers/Types/Blueprint/BlueprintUtilities.h"
@@ -729,16 +730,45 @@ void IBlueprintImporter::ConstructScript() const {
 
 	/* Destroy Construction Script */
 	{
-		USimpleConstructionScript* PreviousSimpleConstructionScript = GeneratedClass->SimpleConstructionScript;
-		if (PreviousSimpleConstructionScript != nullptr) {
+		/* The blueprint and its class can each hold a script, and before the first compile only the
+		 * blueprint does: both are cleared, or the one left keeps its templates in the class */
+		TArray<USimpleConstructionScript*> PreviousScripts;
+		if (GeneratedClass->SimpleConstructionScript != nullptr) PreviousScripts.AddUnique(GeneratedClass->SimpleConstructionScript);
+		if (Blueprint->SimpleConstructionScript != nullptr) PreviousScripts.AddUnique(Blueprint->SimpleConstructionScript);
+
+		for (USimpleConstructionScript* PreviousSimpleConstructionScript : PreviousScripts) {
 			for (USCS_Node* Node : PreviousSimpleConstructionScript->GetAllNodes()) {
-				MoveToTransientPackageAndRename(Node->ComponentTemplate);
+				if (Node != nullptr) MoveToTransientPackageAndRename(Node->ComponentTemplate);
 			}
-			
-			MoveToTransientPackagesAndRename({
-				PreviousSimpleConstructionScript,
-				Blueprint->SimpleConstructionScript
-			});
+
+			/* Not among the nodes once the blueprint has a root of its own, but its template is
+			 * still in the class under the name every new script gives its default root */
+			if (USCS_Node* DefaultRoot = PreviousSimpleConstructionScript->GetDefaultSceneRootNode()) {
+				MoveToTransientPackageAndRename(DefaultRoot->ComponentTemplate);
+			}
+		}
+
+		/* A new script makes its default root the moment it is made inside a blueprint's class
+		 * (4.20 does it as the object is constructed), renaming it to DefaultSceneRoot_GEN_VARIABLE
+		 * in the class. Anything still holding that name there, from an earlier import or a script
+		 * that never reached the class, makes that rename fatal. */
+		{
+			const FName DefaultRootName(*(USceneComponent::GetDefaultSceneRootVariableName().ToString() + UActorComponent::ComponentTemplateNameSuffix));
+			if (UObject* Standing = StaticFindObjectFast(nullptr, GeneratedClass, DefaultRootName)) {
+				MoveToTransientPackageAndRename(Standing);
+
+				/* Made earlier in this import from the game's own default root: that export is
+				 * made again once the script is in, and lands on the root the script makes */
+				for (FUObjectExport* Each : GetContainer()->Exports) {
+					if (Each != nullptr && Each->Object == Standing) Each->Object = nullptr;
+				}
+			}
+		}
+
+		if (PreviousScripts.Num() > 0) {
+			TArray<UObject*> Scripts;
+			for (USimpleConstructionScript* Script : PreviousScripts) Scripts.Add(Script);
+			MoveToTransientPackagesAndRename(Scripts);
 
 			/* What the class was keeping for the old script goes with it.
 			 *

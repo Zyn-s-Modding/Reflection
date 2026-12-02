@@ -75,6 +75,22 @@ public:
 	static void QueueSave(UPackage* Package);
 	static void FlushSaves();
 
+	/* Packages whose importer is running, innermost last. An import reaches for what it references
+	 * while it is built, so a package can be asked for while one that references it back is still
+	 * half made: BP_Human's mesh plays BP_HumanAnim, and BP_HumanAnim calls BP_Human's events,
+	 * which BP_Human has not made yet when its mesh brings the anim blueprint in. */
+	static TArray<FName> PackagesInFlight;
+
+	static bool IsInFlight(const FName PackageName) {
+		return PackagesInFlight.Contains(PackageName);
+	}
+
+	/* A package to import again once the outermost import is done, because something it needed was
+	 * still being built the first time. Each once a run: false where it has been already, or there
+	 * is no run to do it at the end of. */
+	static bool QueueRebuild(const FName PackageName);
+	static void RunRebuilds();
+
 	/* Held for the length of one import. The outermost one is what clears the list: references
 	 * reflect through the same path, and each would otherwise wipe what its parent had recorded. */
 	struct REFLECTION_API FRunScope {
@@ -87,6 +103,9 @@ public:
 
 		~FRunScope() {
 			if (ImportDepth == 1) {
+				/* Before the saves, so what is written is the rebuilt one */
+				RunRebuilds();
+
 				/* Still counted as inside the run while saving, so anything the save reaches
 				 * that asks to save again is queued rather than saved halfway through a flush */
 				FlushSaves();

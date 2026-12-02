@@ -453,7 +453,44 @@ inline void CreateStateMachineGraph(
 		}
 
 		TransitionNode->bAutomaticRuleBasedOnSequencePlayerInState = TransitionStateObject->GetBoolField(TEXT("bAutomaticRemainingTimeRule"));
-		ObjectSerializer->DeserializeObjectProperties(TransitionObject, TransitionNode);
+		/* Said the way the editor's node says it.
+		 *
+		 * The class keeps a transition baked: its notifies as places in the class's list of them and its
+		 * curve under the baked name. The node holds the notify itself, and calls the curve by the name
+		 * the editor gives it. Which states it runs between was read above, and is what the machine was
+		 * wired from. Read as they stand, none of these land, and a transition that fired a notify
+		 * comes back silent. */
+		{
+			const TSharedPtr<FJsonObject> Said = MakeShared<FJsonObject>(*TransitionObject);
+
+			const TArray<TSharedPtr<FJsonValue>>* Notifies = nullptr;
+			Importer->GetAssetData()->TryGetArrayField(TEXT("AnimNotifies"), Notifies);
+
+			for (const TPair<const TCHAR*, const TCHAR*>& Baked : {
+				TPair<const TCHAR*, const TCHAR*>(TEXT("StartNotify"), TEXT("TransitionStart")),
+				TPair<const TCHAR*, const TCHAR*>(TEXT("EndNotify"), TEXT("TransitionEnd")),
+				TPair<const TCHAR*, const TCHAR*>(TEXT("InterruptNotify"), TEXT("TransitionInterrupt"))
+			}) {
+				int32 Index = INDEX_NONE;
+				if (Said->TryGetNumberField(Baked.Key, Index) && Notifies != nullptr && Notifies->IsValidIndex(Index)) {
+					const TSharedPtr<FJsonObject> Notify = (*Notifies)[Index]->AsObject();
+					if (Notify.IsValid()) Said->SetObjectField(Baked.Value, Notify);
+				}
+				Said->RemoveField(Baked.Key);
+			}
+
+			{
+				const TSharedPtr<FJsonValue> Curve = Said->TryGetField(TEXT("CustomCurve"));
+				if (Curve.IsValid()) Said->SetField(TEXT("CustomBlendCurve"), Curve);
+				Said->RemoveField(TEXT("CustomCurve"));
+			}
+
+			for (const TCHAR* Wired : { TEXT("PreviousState"), TEXT("NextState"), TEXT("StateName") }) {
+				Said->RemoveField(Wired);
+			}
+
+			ObjectSerializer->DeserializeObjectProperties(Said, TransitionNode);
+		}
 
 		/* CanTakeDelegateIndex is the index in nodes where the transition result node is */
 		const int CanTakeDelegateIndex = TransitionStateObject->GetIntegerField(TEXT("CanTakeDelegateIndex"));

@@ -3305,6 +3305,25 @@ UK2Node* FBytecodeGraph::PlaceCall(const FUObjectJsonValueExport& Expression, UE
 	}
 
 	if (Function == nullptr) {
+		/* Not missing, only not made yet.
+		 *
+		 * Blueprints reference each other both ways: BP_Human's mesh plays BP_HumanAnim, and
+		 * BP_HumanAnim calls the events BP_Human declares. Importing the one brings the other in
+		 * partway through, before the events it calls exist. Once the import that is making them
+		 * is done, this blueprint is imported again, and the calls find what they call then. */
+		if (LookedOn != nullptr && Graph != nullptr && Cast<UBlueprint>(LookedOn->ClassGeneratedBy) != nullptr) {
+			const FName Making = LookedOn->GetOutermost()->GetFName();
+			const FName Building = Graph->GetOutermost()->GetFName();
+
+			/* Left out of the report, which the second import writes: this one is about to be built over */
+			if (Making != Building && FAssetUtilities::IsInFlight(Making) && FAssetUtilities::QueueRebuild(Building)) {
+				UE_LOG(LogReflection, Display, TEXT("%s calls %s on %s, which is still being imported: %s is imported again once it is done"),
+					*Graph->GetName(), *Expression.GetString(TEXT("Function")), *LookedOn->GetName(), *Building.ToString());
+
+				return nullptr;
+			}
+		}
+
 		/* Said by name, since which function it was is the whole of what went wrong.
 		 *
 		 * A call names the function it makes, and a build that has not got that function has
@@ -3483,6 +3502,22 @@ UK2Node* FBytecodeGraph::PlaceCall(const FUObjectJsonValueExport& Expression, UE
 	if (Target != nullptr) {
 		if (UEdGraphPin* Self = Node->FindPin(UEdGraphSchema_K2::PN_Self, EGPD_Input)) {
 			Connect(Target, Self);
+
+			/* Kept for the report: which type was offered is the whole of why it would not go in */
+			if (Self->LinkedTo.Num() == 0) {
+				const UObject* Offered = Target->PinType.PinSubCategoryObject.Get();
+				const UClass* OfferedClass = Cast<UClass>(Offered);
+				FString Chain = Offered != nullptr ? Offered->GetName() : FString::Printf(TEXT("a %s with no class"), *Target->PinType.PinCategory.ToString());
+				for (const UClass* Up = OfferedClass != nullptr ? OfferedClass->GetSuperClass() : nullptr; Up != nullptr && !Up->HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic); Up = Up->GetSuperClass()) {
+					Chain += TEXT(" < ") + Up->GetName();
+				}
+				if (OfferedClass != nullptr) {
+					const UClass* Native = OfferedClass;
+					while (Native != nullptr && !Native->HasAnyClassFlags(CLASS_Native)) Native = Native->GetSuperClass();
+					if (Native != nullptr && Native != OfferedClass) Chain += TEXT(" < ") + Native->GetName();
+				}
+				SelfRefused.Add(Node, FString::Printf(TEXT("%s (%s)"), *Target->GetName(), *Chain));
+			}
 		}
 	}
 
@@ -3749,8 +3784,33 @@ void FBytecodeGraph::RemoveCallsWithMissingInputs() {
 			}
 			if (Missing == nullptr) continue;
 
-			Unhandled.AddUnique(FString::Printf(TEXT("%s requires the missing input %s"),
-				*Function->GetName(), *Missing->PinName.ToString()));
+			{
+				const FString* Refused = SelfRefused.Find(Call);
+				Unhandled.AddUnique(FString::Printf(TEXT("%s requires the missing input %s%s"),
+					*Function->GetName(), *Missing->PinName.ToString(),
+					Refused != nullptr ? *FString::Printf(TEXT(", which would not take %s"), **Refused)
+						: Missing->PinName == UEdGraphSchema_K2::PN_Self ? TEXT(", and nothing was offered to it") : TEXT("")));
+			}
+
+			/* What should have been wired in is often a value typed by a blueprint that was still half
+			 * built when this one was brought in (a BP_Human variable read while BP_Human is being
+			 * imported), which has nothing on it yet to be the target of anything. Imported again once
+			 * that is done, the value has its type; the report above is replaced by the second one. */
+			{
+				const FName Building = Graph->GetOutermost()->GetFName();
+				for (const FName Making : FAssetUtilities::PackagesInFlight) {
+					if (Making == Building) continue;
+					UPackage* Package = FindObject<UPackage>(nullptr, *Making.ToString());
+					if (Package == nullptr || FindObjectWithOuter(Package, UBlueprint::StaticClass()) == nullptr) continue;
+
+					if (FAssetUtilities::QueueRebuild(Building)) {
+						UE_LOG(LogReflection, Display, TEXT("%s is missing %s while %s is still being imported: %s is imported again once it is done"),
+							*Function->GetName(), *Missing->PinName.ToString(), *Making.ToString(), *Building.ToString());
+					}
+					break;
+				}
+			}
+
 			UEdGraphPin* Before = WayIn(Call);
 			UEdGraphPin* After = Call->FindPin(UEdGraphSchema_K2::PN_Then, EGPD_Output);
 			const TArray<UEdGraphPin*> Incoming = Before != nullptr ? TArray<UEdGraphPin*>(Before->LinkedTo) : TArray<UEdGraphPin*>();

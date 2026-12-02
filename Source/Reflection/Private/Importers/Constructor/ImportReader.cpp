@@ -600,6 +600,11 @@ IImporter* IImportReader::ReadExportAndImport(FUObjectExportContainer* Container
 
 	/* Import the asset ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 	bool Successful = false; {
+		/* Known to be half built for as long as its importer runs (see FAssetUtilities::PackagesInFlight) */
+		const FName InFlight = LocalPackage->GetFName();
+		FAssetUtilities::PackagesInFlight.Add(InFlight);
+		ON_SCOPE_EXIT { FAssetUtilities::PackagesInFlight.RemoveSingle(InFlight); };
+
 		try {
 			Successful = Importer->Import();
 		} catch (const char* Exception) {

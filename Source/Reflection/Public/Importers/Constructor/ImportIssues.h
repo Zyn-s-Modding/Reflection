@@ -115,6 +115,9 @@ public:
 	static int32 NumIssues();
 
 	static void Clear();
+
+	/* Everything said so far about the asset in a package, for one about to be imported over again */
+	static void Forget(const FString& Path);
 };
 
 /* Attributes everything reported while it is alive to one asset */

@@ -31,7 +31,17 @@ bool IDataTableImporter::Import() {
 #else
 	UScriptStruct* TableRowStruct = FindObject<UScriptStruct>(ANY_PACKAGE, *TableStruct); {
 #endif
-		
+
+		/* Only a native struct is always loaded: a user defined one is an asset of its own, which
+		 * nothing has necessarily loaded (or imported) yet when the table comes in */
+		if (TableRowStruct == nullptr) {
+			const TSharedPtr<FJsonObject> RowStructRef = GetAssetData()->GetObjectField(TEXT("RowStruct"));
+			/* Asked for as an object, the one kind every reference can be fetched as */
+			TObjectPtr<UObject> Loaded = nullptr;
+			LoadExport(&RowStructRef, Loaded);
+			TableRowStruct = Cast<UScriptStruct>(Loaded.Get());
+		}
+
 		if (TableRowStruct == nullptr) {
 			FImportIssues::Report(
 				EImportIssue::MissingClass,

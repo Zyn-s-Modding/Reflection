@@ -452,12 +452,30 @@ int32 FBlueprintVariables::Construct(UBlueprint* Blueprint, const TArray<TShared
 			continue;
 		}
 
-		if (FBlueprintEditorUtils::FindNewVariableIndex(Blueprint, VariableName) != INDEX_NONE) {
-			continue;
+		FEdGraphPinType PinType;
+		const bool bTyped = GetPinType(Property, PinType, Container);
+
+		/* Already added on a previous run, kept, though not necessarily as it was typed then.
+		 *
+		 * A blueprint brought in while one it holds a reference of is still half built (BP_HumanAnim
+		 * holds a BP_Human, and is imported partway through BP_Human) can come out of that first run
+		 * with the variable typed as whatever that class was at the time. Imported again, the type is
+		 * the one the class has now, and a variable left as it was never takes the calls made on it. */
+		{
+			const int32 Existing = FBlueprintEditorUtils::FindNewVariableIndex(Blueprint, VariableName);
+			if (Existing != INDEX_NONE) {
+				if (bTyped && !(Blueprint->NewVariables[Existing].VarType == PinType)) {
+					UE_LOG(LogReflection, Display, TEXT("\"%s\" retypes variable \"%s\" from %s to %s"), *Blueprint->GetName(), *Name,
+						*GetNameSafe(Blueprint->NewVariables[Existing].VarType.PinSubCategoryObject.Get()), *GetNameSafe(PinType.PinSubCategoryObject.Get()));
+
+					FBlueprintEditorUtils::ChangeMemberVariableType(Blueprint, VariableName, PinType);
+				}
+
+				continue;
+			}
 		}
 
-		FEdGraphPinType PinType;
-		if (!GetPinType(Property, PinType, Container)) {
+		if (!bTyped) {
 			FString Type;
 			Property->TryGetStringField(TEXT("Type"), Type);
 

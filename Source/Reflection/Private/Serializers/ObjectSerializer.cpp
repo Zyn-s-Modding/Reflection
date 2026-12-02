@@ -344,6 +344,15 @@ UObject* UObjectSerializer::SpawnExport(FUObjectExport* Export, const bool bOnly
 				return nullptr;
 			}
 
+			/* A cook from before properties were fields writes each of a class's variables as an export of its own.
+			 * The blueprint's variables are read from those exports (FBlueprintVariables::GetDeclared) and the
+			 * compiler makes the properties from them, so the objects themselves are no loss either. */
+			if (Class->GetName().EndsWith(TEXT("Property")) && ObjectOuter->IsA<UBlueprint>()) {
+				UE_LOG(LogReflection, Verbose, TEXT("\"%s\" is a variable of %s, left for the compiler to make from the blueprint"), *ObjectName, *ObjectOuter->GetFullName());
+
+				return nullptr;
+			}
+
 			UE_LOG(LogReflection, Error, TEXT("\"%s\" is a %s, which has to live in a %s, and its outer is %s, so nothing was made for it"), *ObjectName, *Class->GetName(), *Class->ClassWithin->GetName(), *ObjectOuter->GetFullName());
 
 			FImportIssues::Report(
@@ -868,7 +877,13 @@ void UObjectSerializer::DeserializeObjectProperties(const TSharedPtr<FJsonObject
 		
 		/* Handler Specifically for Animation Blueprint Graph Nodes */
 		if (const FStructProperty* StructProperty = CastField<FStructProperty>(Property)) {
-			if (StructProperty->Struct->IsChildOf(FAnimNode_Base::StaticStruct())) {
+			/* Only where the node's values are written inline, as a graph node's are. An anim
+			 * class's default object holds its nodes as members of their own: those the cook wrote
+			 * are read under their own names above, and those a compile of the rebuilt graph made are
+			 * named for nodes the cook never had. Handed the whole object, either would read every
+			 * one of the object's values into each node. */
+			if (StructProperty->Struct->IsChildOf(FAnimNode_Base::StaticStruct()) && Properties.IsValid() && !Properties->HasField(PropertyName)
+				&& !Object->HasAnyFlags(RF_ClassDefaultObject)) {
 				void* StructPtr = StructProperty->ContainerPtrToValuePtr<void>(Object);
 
 				if (static_cast<FAnimNode_Base*>(StructPtr)) {

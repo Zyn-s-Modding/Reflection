@@ -370,6 +370,9 @@ private:
 
 	TArray<FString> Unhandled;
 
+	/* What a call's target pin was offered and would not take, said when the call is given up on */
+	TMap<const UEdGraphNode*, FString> SelfRefused;
+
 	/* Ways out that something tried to claim twice */
 	TArray<FString> Contested;
 

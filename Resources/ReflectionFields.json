@@ -38,6 +38,17 @@
     "MeshSectionInfo": { "Fields": ["FirstIndex", "MaxVertexIndex", "MinVertexIndex", "NumTriangles"], "Why": "copied from the render data the mesh is rebuilt from" },
     "SkeletalMesh": { "Fields": ["LODModels", "NaniteResources", "SkeletalMaterials"], "Why": "read by the skeletal mesh importer itself (geometry, and materials matched by slot)" },
     "Skeleton": { "Fields": ["ReferenceSkeleton", "Guid", "NameMappings", "ExistingMarkerNames", "AnimRetargetSources"], "Why": "read by the skeleton importer itself" },
-    "TextureSource": { "Fields": ["LayerColorInfo_LockProtected"], "Why": "an internal copy the texture source keeps of its layer info" }
+    "TextureSource": { "Fields": ["LayerColorInfo_LockProtected"], "Why": "an internal copy the texture source keeps of its layer info" },
+    "Object": { "Fields": ["UberGraphFrame"], "Why": "the event graph's frame on a blueprint's default object, which compiling the blueprint lays out again" },
+    "AnimBlueprint": { "Fields": ["AnimNotifies", "BakedStateMachines", "ClassConfigName", "ClassDefaultObject", "ClassFlags", "ClassWithin", "OrderedSavedPoseIndices"], "Why": "the generated class's header and the anim graph's compiled state machines and notifies, which the anim blueprint compiler makes again from the rebuilt graph" },
+    "AnimGraphNode_Base": { "Fields": ["Machine", "State"], "Why": "where the importer found the node, noted on it for placing it in its state machine" },
+    "AnimNode_Base": { "Fields": ["Machine", "State"], "Why": "where the importer found the node, noted on it for placing it in its state machine" },
+    "AnimGraphNode_LayeredBoneBlend": { "Fields": ["SkeletonGuid", "VirtualBoneGuid"], "Why": "which skeleton the blend weights were cached against, worked out again when the node compiles" },
+    "AnimationAsset": { "Fields": ["SkeletonGuid"], "Why": "set from the skeleton when the asset is given one" },
+    "MovieSceneFloatChannel": { "Fields": ["bShowCurve", "StructFallback"], "Why": "a curve editor display toggle a newer engine keeps on the channel, and the exporter's wrapper for a channel it read field by field" },
+    "MovieSceneSegment": { "Fields": ["bAllowEmpty", "ID", "Impls", "Range"], "Why": "compiled evaluation data, which the sequence builds again when it is evaluated" },
+    "SectionEvaluationDataTree": { "Fields": ["Tree"], "Why": "compiled evaluation data, which the sequence builds again when it is evaluated" },
+    "MovieSceneEvalTemplatePtr": { "Fields": ["Data", "TypeName"], "Why": "compiled evaluation data, which the sequence builds again when it is evaluated" },
+    "MovieSceneTrackImplementationPtr": { "Fields": ["Data", "TypeName"], "Why": "compiled evaluation data, which the sequence builds again when it is evaluated" }
   }
 }

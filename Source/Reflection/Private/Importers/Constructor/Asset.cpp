@@ -111,6 +111,55 @@ void FAssetUtilities::FlushSaves() {
 	}
 }
 
+/* Rebuilds ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
+namespace {
+	TArray<FName> GPendingRebuilds;
+
+	/* What has been imported again this run, so a package still missing something the second time is
+	 * reported then rather than imported over and over */
+	TSet<FName> GRebuiltThisRun;
+}
+
+bool FAssetUtilities::QueueRebuild(const FName PackageName) {
+	if (ImportDepth <= 0 || PackageName.IsNone() || GRebuiltThisRun.Contains(PackageName)) return false;
+
+	GPendingRebuilds.AddUnique(PackageName);
+
+	return true;
+}
+
+void FAssetUtilities::RunRebuilds() {
+	while (GPendingRebuilds.Num() > 0) {
+		TArray<FName> Rebuilding = MoveTemp(GPendingRebuilds);
+		GPendingRebuilds.Reset();
+
+		for (const FName PackageName : Rebuilding) {
+			if (GRebuiltThisRun.Contains(PackageName)) continue;
+			GRebuiltThisRun.Add(PackageName);
+
+			const FString CloudPath = ToCloudPackagePath(PackageName.ToString());
+			const TSharedPtr<FJsonObject> Response = Cloud::Export::GetRawBlocking(CloudPath);
+
+			const TArray<TSharedPtr<FJsonValue>>* Exports = nullptr;
+			if (Response == nullptr || Response->HasField(TEXT("errored")) || !Response->TryGetArrayField(TEXT("exports"), Exports) || Exports->Num() == 0) {
+				UE_LOG(LogReflection, Warning, TEXT("\"%s\" was to be imported again now that what it references is built, but Cloud did not hand it back"), *CloudPath);
+
+				continue;
+			}
+
+			UE_LOG(LogReflection, Display, TEXT("Importing \"%s\" again: it was built while something it calls into was still being imported"), *CloudPath);
+
+			/* What the first import said is about an asset that is about to be built over */
+			FImportIssues::Forget(PackageName.ToString());
+
+			IImporter* Importer = nullptr;
+			IImportReader::ReadExportsAndImport(*Exports, CloudPath + TEXT(".uasset"), Importer, true, false);
+		}
+	}
+
+	GRebuiltThisRun.Empty();
+}
+
 /* Makes sure there is somewhere for a plugin's assets to go.
  *
  * A plugin the project has not got is made, as a plugin that only holds content. One it has but has
@@ -557,6 +606,7 @@ bool FAssetUtilities::Fast_Construct_TypeTexture(const TSharedPtr<FJsonObject>& 
 bool FAssetUtilities::bImportReferences = true;
 TSet<FString> FAssetUtilities::ReflectedThisRun;
 int32 FAssetUtilities::ImportDepth = 0;
+TArray<FName> FAssetUtilities::PackagesInFlight;
 int32 FAssetUtilities::GraphDependencyDepth = 0;
 FString FAssetUtilities::OnlyUnder;
 TSet<FString> FAssetUtilities::MissingPackagesThisRun;
