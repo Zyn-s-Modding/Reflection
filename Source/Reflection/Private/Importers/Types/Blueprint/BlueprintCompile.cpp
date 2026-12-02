@@ -371,7 +371,7 @@ static void SettleMultiGates(UBlueprint* Blueprint) {
 					}
 				}
 
-				if (!bOnlyGate || !Run.Contains(Marks) || !Run.Contains(AnyLeft)) continue;
+				if (!bOnlyGate || !Run.Contains(const_cast<UK2Node_CallFunction*>(Marks)) || !Run.Contains(AnyLeft)) continue;
 
 				/* And what the tests were worked out with, which nothing else reads */
 				for (UEdGraphNode* Held : Run.Array()) {
@@ -446,10 +446,13 @@ static void SettleMultiGates(UBlueprint* Blueprint) {
 				CarryOver(Picks->FindPin(TEXT("bRandom"), EGPD_Input), Gate->FindPin(TEXT("IsRandom"), EGPD_Input));
 				CarryOver(Picks->FindPin(TEXT("StartIdx"), EGPD_Input), Gate->FindPin(TEXT("StartIndex"), EGPD_Input));
 
-				if (UK2Node_IfThenElse* Again = Cast<UK2Node_IfThenElse>(FedBy(AnyLeft->GetElsePin())); Again != nullptr && GateHelper(FedBy(Again->GetThenPin()), TEXT("ClearAllBits")) != nullptr) {
-					CarryOver(Again->GetConditionPin(), Gate->FindPin(TEXT("Loop"), EGPD_Input));
-				} else if (UEdGraphPin* Loops = Gate->FindPin(TEXT("Loop"), EGPD_Input)) {
-					Loops->DefaultValue = TEXT("false");
+				{
+					UK2Node_IfThenElse* Again = Cast<UK2Node_IfThenElse>(FedBy(AnyLeft->GetElsePin()));
+					if (Again != nullptr && GateHelper(FedBy(Again->GetThenPin()), TEXT("ClearAllBits")) != nullptr) {
+						CarryOver(Again->GetConditionPin(), Gate->FindPin(TEXT("Loop"), EGPD_Input));
+					} else if (UEdGraphPin* Loops = Gate->FindPin(TEXT("Loop"), EGPD_Input)) {
+						Loops->DefaultValue = TEXT("false");
+					}
 				}
 
 				for (UEdGraphPin* Before : TArray<UEdGraphPin*>(First->GetExecPin()->LinkedTo)) {
@@ -607,7 +610,9 @@ static void SettleEffectComponents(const UBlueprint* Blueprint) {
 	if (Shape != nullptr) {
 		*Shape = 0;
 
+#if !UE4_21_BELOW
 		Defaults->PostCDOCompiled(UObject::FPostCDOCompiledContext());
+#endif
 	}
 
 	UObject* Parent = Defaults->GetArchetype();
@@ -749,9 +754,15 @@ int32 RepairBlueprintCompile(UBlueprint* Blueprint, const EBlueprintCompileOptio
 				if (Node == nullptr) continue;
 
 				/* What it was expanded from, where it was expanded from anything */
+#if UE4_21_BELOW
+				/* The log can't say which macro instance a node was expanded from before 4.22 */
+				if
+#else
 				if (const UEdGraphNode* Instance = Cast<UEdGraphNode>(Results.FindSourceMacroInstance(Node))) {
 					Node = Instance;
-				} else if (const UEdGraphNode* Source = Cast<UEdGraphNode>(Results.FindSourceObject(Mentioned))) {
+				} else if
+#endif
+					(const UEdGraphNode* Source = Cast<UEdGraphNode>(Results.FindSourceObject(Mentioned))) {
 					Node = Source;
 				}
 

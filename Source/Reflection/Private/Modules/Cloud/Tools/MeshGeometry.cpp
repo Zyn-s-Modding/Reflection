@@ -10,7 +10,9 @@
 #include "Modules/Cloud/Cloud.h"
 #include "Rendering/SkeletalMeshModel.h"
 #include "Rendering/SkeletalMeshLODModel.h"
+#if !UE4_21_BELOW
 #include "Rendering/SkeletalMeshLODImporterData.h"
+#endif
 
 /* FSkeletalMaterial moved out of SkeletalMesh.h in 5.1 */
 #if UE5_1_BEYOND
@@ -312,7 +314,9 @@ int32 TMeshGeometry::RebuildLodModels(USkeletalMesh* SkeletalMesh, const TShared
 		 * anything that later asks the LOD what it was made from still has an answer. */
 		/* 4.26 moved the imported data off the LOD model and onto the mesh, one version before the
 		 * mesh learned to build a LOD out of it. */
-#if UE4_24_BELOW
+#if UE4_21_BELOW
+		/* Nowhere to keep it before 4.22 */
+#elif UE4_24_BELOW
 		ImportedModel->LODModels[LodIndex].RawSkeletalMeshBulkData.SaveRawMesh(ImportData);
 #else
 		SkeletalMesh->SaveLODImportedData(LodIndex, ImportData);

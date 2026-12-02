@@ -57,22 +57,28 @@ bool ISkeletonImporter::Import() {
 void ISkeletonImporter::DeserializeCurveMetaData(FCurveMetaData* OutMeta, const TSharedPtr<FJsonObject>& Json) const {
 #if ENGINE_UE4
 	/* Untested in UE5 */
-	if (const TArray<TSharedPtr<FJsonValue>>* Bones = nullptr; Json->TryGetArrayField(TEXT("LinkedBones"), Bones)) {
-		for (const auto& BoneVal : *Bones) {
-			if (auto BoneObj = BoneVal->AsObject()) {
-				FBoneReference Bone;
-				GetPropertySerializer()->DeserializeStruct(TBaseStructure<FBoneReference>::Get(), BoneObj.ToSharedRef(), &Bone);
-				OutMeta->LinkedBones.Add(MoveTemp(Bone));
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Bones = nullptr;
+		if (Json->TryGetArrayField(TEXT("LinkedBones"), Bones)) {
+			for (const auto& BoneVal : *Bones) {
+				if (auto BoneObj = BoneVal->AsObject()) {
+					FBoneReference Bone;
+					GetPropertySerializer()->DeserializeStruct(TBaseStructure<FBoneReference>::Get(), BoneObj.ToSharedRef(), &Bone);
+					OutMeta->LinkedBones.Add(MoveTemp(Bone));
+				}
 			}
 		}
 	}
 
 	OutMeta->MaxLOD = Json->GetNumberField(TEXT("MaxLOD"));
 
-	if (const TSharedPtr<FJsonObject>* TypeObj; Json->TryGetObjectField(TEXT("Type"), TypeObj)) {
-		FAnimCurveType& Type = OutMeta->Type;
-		(*TypeObj)->TryGetBoolField(TEXT("bMaterial"), Type.bMaterial);
-		(*TypeObj)->TryGetBoolField(TEXT("bMorphtarget"), Type.bMorphtarget);
+	{
+		const TSharedPtr<FJsonObject>* TypeObj;
+		if (Json->TryGetObjectField(TEXT("Type"), TypeObj)) {
+			FAnimCurveType& Type = OutMeta->Type;
+			(*TypeObj)->TryGetBoolField(TEXT("bMaterial"), Type.bMaterial);
+			(*TypeObj)->TryGetBoolField(TEXT("bMorphtarget"), Type.bMorphtarget);
+		}
 	}
 #endif
 }

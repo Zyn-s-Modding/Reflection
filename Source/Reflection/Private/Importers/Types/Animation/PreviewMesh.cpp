@@ -13,7 +13,7 @@
 #if UE4_25_BELOW
 #include "AssetRegistryModule.h"
 #else
-#include "AssetRegistry/AssetRegistryModule.h"
+#include "Engine/Compatibility.h" /* the asset registry, from wherever this engine keeps it */
 #endif
 
 bool FPreviewMesh::FromFolder(UObject* Asset, const USkeleton* Skeleton) {

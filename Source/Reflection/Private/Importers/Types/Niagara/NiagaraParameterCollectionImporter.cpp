@@ -1,6 +1,11 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Niagara/NiagaraParameterCollectionImporter.h"
+#include "Engine/Compatibility.h"
+
+/* Niagara as it shipped from 4.22 on; the experimental plugin before that is shaped too differently */
+#if !UE4_21_BELOW
+
 
 #include "Engine/EngineUtilities.h"
 
@@ -164,3 +169,9 @@ void INiagaraParameterCollectionImporter::Validate(UObject* Asset) const {
 		*GetAssetName(), ReadStoredParameters(Store).Num(), Held,
 		Overruns > 0 ? TEXT(", not all of which fit") : TEXT(""));
 }
+
+#else
+/* The importer is still registered, so the type is claimed, but nothing is imported */
+void INiagaraParameterCollectionImporter::Repair(UObject*) const {}
+void INiagaraParameterCollectionImporter::Validate(UObject*) const {}
+#endif

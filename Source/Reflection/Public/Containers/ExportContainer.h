@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Export.h"
+#include "Engine/Compatibility.h" /* IsEmptyOf, for containers that predate IsEmpty */
 #include "Containers/Export.h"
 #include "Containers/JsonValueExport.h"
 #include "Dom/JsonObject.h"
@@ -50,6 +51,15 @@ public:
 			JsonObjects.Add(Value);
 			Exports.Add(new FUObjectExport(Object, nullptr, nullptr, JsonObjects.Num() - 1));
 		}
+	}
+
+	/* Stops answering for every export whose type starts with the prefix. The json array is left
+	 * alone, since the exports that stay remember their place in it. Returns how many went. */
+	int RemoveExportsOfTypeStartingWith(const FString& Prefix) {
+		return Exports.RemoveAll([&Prefix](const FUObjectExport* Export) {
+			FString Type;
+			return Export != nullptr && Export->IsJsonValid() && Export->JsonObject->TryGetStringField(TEXT("Type"), Type) && Type.StartsWith(Prefix);
+		});
 	}
 
 	FUObjectExport* Find(const FName Name) {
@@ -156,7 +166,7 @@ public:
 	}
 
 	TSharedPtr<FJsonObject> GetExportJsonObjectByObjectPath(const TSharedPtr<FJsonObject>& Object) {
-		const TSharedPtr<FJsonObject> ValueObject = TSharedPtr(Object);
+		const TSharedPtr<FJsonObject> ValueObject = Object;
 
 		FString IndexAsString; {
 			ValueObject->GetStringField(TEXT("ObjectPath")).Split(".", nullptr, &IndexAsString);
@@ -190,7 +200,7 @@ public:
 		TArray<FString> Parts;
 		Whole.ParseIntoArray(Parts, TEXT(":"), true);
 
-		if (Parts.IsEmpty()) return FUObjectExport::EmptyExport();
+		if (IsEmptyOf(Parts)) return FUObjectExport::EmptyExport();
 
 		TArray<FName> Segments;
 
@@ -258,52 +268,55 @@ public:
 		 * followed by fourteen rules that only the editor copy has, and every rule's number is a
 		 * position in a table it is not being served from. Counted through, each reference lands on
 		 * its neighbour. The name means the same thing in both. */
-		if (FString Named; Object->TryGetStringField(TEXT("ObjectName"), Named)) {
-			/* The whole way down to it first, since a name on its own is not always the one thing
-			 * it names: a script keeps a graph per version of itself and they are copies, so the
-			 * same node name sits in each of them. */
-			FString Whole = StripObjectOuter(Named);
+		{
+			FString Named;
+			if (Object->TryGetStringField(TEXT("ObjectName"), Named)) {
+				/* The whole way down to it first, since a name on its own is not always the one thing
+				 * it names: a script keeps a graph per version of itself and they are copies, so the
+				 * same node name sits in each of them. */
+				FString Whole = StripObjectOuter(Named);
 
-			Whole.ReplaceInline(TEXT("."), TEXT(":"));
+				Whole.ReplaceInline(TEXT("."), TEXT(":"));
 
-			TArray<FString> Parts;
-			Whole.ParseIntoArray(Parts, TEXT(":"), true);
+				TArray<FString> Parts;
+				Whole.ParseIntoArray(Parts, TEXT(":"), true);
 
-			if (Parts.Num() > 1) {
-				TArray<FName> Segments;
+				if (Parts.Num() > 1) {
+					TArray<FName> Segments;
 
-				for (const FString& Part : Parts) {
-					Segments.Add(FName(*Part));
+					for (const FString& Part : Parts) {
+						Segments.Add(FName(*Part));
+					}
+
+					FUObjectExport* Walked = FindByTreeSegment(Segments);
+
+					if (Walked->IsJsonValid()) {
+						return Walked;
+					}
 				}
 
-				FUObjectExport* Walked = FindByTreeSegment(Segments);
+				const FString Leaf = GetObjectNameFromOuter(Named);
 
-				if (Walked->IsJsonValid()) {
-					return Walked;
+				FUObjectExport* Matched = nullptr;
+
+				for (FUObjectExport* Export : Exports) {
+					if (Leaf.IsEmpty() || !Export->IsJsonValid() || Export->GetName().ToString() != Leaf) {
+						continue;
+					}
+
+					/* Two of a name, and nothing here to tell them apart, so the number has the say */
+					if (Matched != nullptr) {
+						Matched = nullptr;
+
+						break;
+					}
+
+					Matched = Export;
 				}
-			}
 
-			const FString Leaf = GetObjectNameFromOuter(Named);
-
-			FUObjectExport* Matched = nullptr;
-
-			for (FUObjectExport* Export : Exports) {
-				if (Leaf.IsEmpty() || !Export->IsJsonValid() || Export->GetName().ToString() != Leaf) {
-					continue;
-				}
-
-				/* Two of a name, and nothing here to tell them apart, so the number has the say */
 				if (Matched != nullptr) {
-					Matched = nullptr;
-
-					break;
+					return Matched;
 				}
-
-				Matched = Export;
-			}
-
-			if (Matched != nullptr) {
-				return Matched;
 			}
 		}
 

@@ -8,8 +8,7 @@
 #include "UObject/Package.h"
 #include "UObject/SoftObjectPtr.h"
 #include "UObject/UObjectHash.h"
-#include "AssetRegistry/AssetRegistryModule.h"
-#include "AssetRegistry/IAssetRegistry.h"
+#include "Engine/Compatibility.h" /* the asset registry, from wherever this engine keeps it */
 
 #include "Importers/Constructor/Importer.h"
 #include "Settings/Redirector.h"
@@ -36,11 +35,13 @@ namespace ReflectReferenceCheck {
 			return *this;
 		}
 
+#if !UE4_21_BELOW
 		virtual FArchive& operator<<(FObjectPtr& Value) override {
 			UObject* Object = Value.Get();
 
 			return *this << Object;
 		}
+#endif
 
 		virtual FArchive& operator<<(FWeakObjectPtr& Value) override {
 			UObject* Object = Value.Get();

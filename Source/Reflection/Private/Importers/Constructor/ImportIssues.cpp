@@ -1,6 +1,7 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Constructor/ImportIssues.h"
+#include "Engine/Compatibility.h" /* LeftInline and friends */
 
 #include "Engine/Log.h"
 #include "Engine/Package.h"
@@ -394,8 +395,11 @@ void FImportIssues::MarkFieldHandled(const FString& TypeName, const FString& Fie
 
 TSharedPtr<FJsonValue> FImportIssues::AliasedValue(const UStruct* Type, const FString& Property, const FJsonObject& Fields) {
 	/* What the user redirected comes ahead of what the plugin already knows */
-	if (const TSharedPtr<FJsonValue> Redirected = FRRedirects::RedirectedProperty(Type, Property, Fields); Redirected.IsValid()) {
-		return Redirected;
+	{
+		const TSharedPtr<FJsonValue> Redirected = FRRedirects::RedirectedProperty(Type, Property, Fields);
+		if (Redirected.IsValid()) {
+			return Redirected;
+		}
 	}
 
 	ReadKnownFields();
@@ -405,12 +409,12 @@ TSharedPtr<FJsonValue> FImportIssues::AliasedValue(const UStruct* Type, const FS
 		/* From may reach into the field: Constant.X is the X of the source's Constant */
 		TArray<FString> Steps;
 		Alias->From.ParseIntoArray(Steps, TEXT("."));
-		TSharedPtr<FJsonValue> Value = Steps.IsEmpty() ? nullptr : Fields.TryGetField(Steps[0]);
+		TSharedPtr<FJsonValue> Value = IsEmptyOf(Steps) ? nullptr : Fields.TryGetField(Steps[0]);
 		for (int32 Step = 1; Step < Steps.Num() && Value.IsValid(); ++Step) {
 			const TSharedPtr<FJsonObject>* Inner = nullptr;
 			Value = Value->TryGetObject(Inner) ? (*Inner)->TryGetField(Steps[Step]) : nullptr;
 		}
-		if (!Value.IsValid() || Alias->Map.IsEmpty()) return Value;
+		if (!Value.IsValid() || IsEmptyOf(Alias->Map)) return Value;
 
 		FString Said;
 		if (!Value->TryGetString(Said)) {
@@ -443,7 +447,10 @@ void FImportIssues::ReportUnplacedFields(const UStruct* Type, const FJsonObject&
 		if (Key == TEXT("Hex")) continue;
 
 		/* One element of a fixed-size array, which the serializer reads as Name[Index] */
-		if (int32 Bracket; Key.EndsWith(TEXT("]")) && Key.FindChar(TEXT('['), Bracket)) Key.LeftInline(Bracket);
+		{
+			int32 Bracket;
+			if (Key.EndsWith(TEXT("]")) && Key.FindChar(TEXT('['), Bracket)) LeftInline(Key, Bracket);
+		}
 
 		if (Type->FindPropertyByName(FName(*Key)) != nullptr) continue;
 		if (Type->FindPropertyByName(FName(*(Key + TEXT("_DEPRECATED")))) != nullptr) continue;
@@ -458,14 +465,14 @@ void FImportIssues::ReportUnplacedFields(const UStruct* Type, const FJsonObject&
 		Left.AddUnique(Key);
 	}
 
-	if (!Rebuilt.IsEmpty()) {
+	if (!IsEmptyOf(Rebuilt)) {
 		Rebuilt.Sort();
 		Report(EImportIssue::Data, TEXT("Built data was rebuilt by the engine from the imported asset, not copied"),
 			FString::Printf(TEXT("%s: %s%s"), *Type->GetName(), *FString::Join(Rebuilt, TEXT(", ")),
-				RebuiltBy_.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" (%s)"), *FString::Join(RebuiltBy_, TEXT("; ")))));
+				IsEmptyOf(RebuiltBy_) ? TEXT("") : *FString::Printf(TEXT(" (%s)"), *FString::Join(RebuiltBy_, TEXT("; ")))));
 	}
 
-	if (Left.IsEmpty()) return;
+	if (IsEmptyOf(Left)) return;
 
 	Left.Sort();
 	Report(EImportIssue::Data, TEXT("Fields this engine has no property for were left out"),

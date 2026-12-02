@@ -371,7 +371,12 @@ UPoseAsset* ISkeletalMeshImporter::BakeDnaPoseAssetFromCloud(USkeletalMesh* Skel
 		Controller.CloseBracket(false);
 	}
 #elif ENGINE_UE4
+#if UE4_21_BELOW
+	/* The frame count was a plain member before 4.22 */
+	Sequence->NumFrames = FrameCount;
+#else
 	Sequence->SetRawNumberOfFrame(FrameCount);
+#endif
 	Sequence->SequenceLength = FrameCount > 1 ? static_cast<float>(FrameCount - 1) / FrameRate : 1.0f;
 
 	for (int32 Bone = 0; Bone < BoneNames.Num(); ++Bone) {

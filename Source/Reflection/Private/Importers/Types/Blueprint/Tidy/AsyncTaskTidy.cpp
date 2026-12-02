@@ -1,6 +1,7 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Blueprint/GraphTidy.h"
+#include "Engine/Compatibility.h" /* the FProperty family, on engines older than 4.25 */
 
 #include "BlueprintActionDatabase.h"
 #include "BlueprintFunctionNodeSpawner.h"
@@ -320,16 +321,19 @@ struct FAsyncTaskTidy final : FGraphTidy {
 					 * it having not been. A graph that does something else when the task is missing
 					 * was drawn that way and is none of this. */
 					Looks.Add(Along);
-				} else if (UK2Node_IfThenElse* Branch = Cast<UK2Node_IfThenElse>(Along); Branch != nullptr && (Otherwise.Num() == 0 || SpawnStarts != nullptr)) {
-					/* The same look where the node had somewhere to go afterwards, which is only known once the way
-					 * out is found. A spawning task has three: the task, the start of the spawn, and the task again. */
-					Looks.Add(Along);
-					Otherwise.Add(Branch->GetElsePin());
-					Leaves = Branch->GetThenPin();
-
-					continue;
 				} else {
-					break;
+					UK2Node_IfThenElse* Branch = Cast<UK2Node_IfThenElse>(Along);
+					if (Branch != nullptr && (Otherwise.Num() == 0 || SpawnStarts != nullptr)) {
+						/* The same look where the node had somewhere to go afterwards, which is only known once the way
+						 * out is found. A spawning task has three: the task, the start of the spawn, and the task again. */
+						Looks.Add(Along);
+						Otherwise.Add(Branch->GetElsePin());
+						Leaves = Branch->GetThenPin();
+
+						continue;
+					} else {
+						break;
+					}
 				}
 
 				Leaves = LeavesBy(Along);

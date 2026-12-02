@@ -165,7 +165,12 @@ namespace ReflectionCloudPrefetch {
 			return;
 		}
 
+#if UE4_21_BELOW
+		/* Async can't deduce the result type from the callable on these engines */
+		Async<void>(EAsyncExecution::ThreadPool, [Job, Response]() {
+#else
 		Async(EAsyncExecution::ThreadPool, [Job, Response]() {
+#endif
 			Job->Raw = Cloud::DecodeResponse(Response);
 			Job->Stage.store(Answered);
 		});
@@ -257,8 +262,11 @@ namespace ReflectionCloudPrefetch {
 			for (int32 At = 0; At < Exports.Num() && Wanted == INDEX_NONE; ++At) {
 				FString Named;
 
-				if (const TSharedPtr<FJsonObject> One = ObjectAt(At); One.IsValid() && One->TryGetStringField(TEXT("Name"), Named) && Named == Leaf) {
-					Wanted = At;
+				{
+					const TSharedPtr<FJsonObject> One = ObjectAt(At);
+					if (One.IsValid() && One->TryGetStringField(TEXT("Name"), Named) && Named == Leaf) {
+						Wanted = At;
+					}
 				}
 			}
 		}
@@ -266,8 +274,11 @@ namespace ReflectionCloudPrefetch {
 		for (int32 At = 0; At < Exports.Num() && Wanted == INDEX_NONE; ++At) {
 			FString Type;
 
-			if (const TSharedPtr<FJsonObject> One = ObjectAt(At); One.IsValid() && One->TryGetStringField(TEXT("Type"), Type) && FTextureTypes::IsSupported(Type)) {
-				Wanted = At;
+			{
+				const TSharedPtr<FJsonObject> One = ObjectAt(At);
+				if (One.IsValid() && One->TryGetStringField(TEXT("Type"), Type) && FTextureTypes::IsSupported(Type)) {
+					Wanted = At;
+				}
 			}
 		}
 

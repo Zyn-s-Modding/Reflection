@@ -108,7 +108,14 @@ namespace {
 
 			if (Stands == nullptr) continue;
 
+#if UE4_21_BELOW
+			/* No setter before 4.22, but the class is a property of the struct */
+			if (FObjectProperty* Class = FindFProperty<FObjectProperty>(FMovieScenePossessable::StaticStruct(), TEXT("PossessedObjectClass"))) {
+				Class->SetObjectPropertyValue(Class->ContainerPtrToValuePtr<void>(&Possessable), Stands->GetClass());
+			}
+#else
 			Possessable.SetPossessedObjectClass(Stands->GetClass());
+#endif
 
 			Told++;
 		}
@@ -276,8 +283,11 @@ void IMovieSceneSequenceImporter::Repair(UObject* Asset) const {
 	}
 
 	/* Once the bindings are settled, since this is worked out by following them */
-	if (const int32 Told = SayWhatIsPossessed(Scene); Told > 0) {
-		UE_LOG(LogReflection, Display, TEXT("%d of \"%s\"'s bindings were told what kind of thing they animate, which the cook does not say"), Told, *GetAssetName());
+	{
+		const int32 Told = SayWhatIsPossessed(Scene);
+		if (Told > 0) {
+			UE_LOG(LogReflection, Display, TEXT("%d of \"%s\"'s bindings were told what kind of thing they animate, which the cook does not say"), Told, *GetAssetName());
+		}
 	}
 
 #if !UE4_22_BELOW && WITH_EDITORONLY_DATA

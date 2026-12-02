@@ -354,9 +354,10 @@ void IImporter::LoadExport(const TSharedPtr<FJsonObject>* PackageIndex, TObjectP
 			auto Components = NewLoadedObject->GetComponents();
 		
 			for (UActorComponent* Component : Components) {
-				/* TIsDerivedFrom only spelled its result IsDerived before Value was added */
+				/* TIsDerivedFrom only spelled its result IsDerived before Value was added. A plain if
+				 * there: those engines build at C++14, and the body compiles for any T anyway. */
 #if UE4_24_BELOW
-				if constexpr (TIsDerivedFrom<T, UActorComponent>::IsDerived) {
+				if (TIsDerivedFrom<T, UActorComponent>::IsDerived) {
 #else
 				if constexpr (TIsDerivedFrom<T, UActorComponent>::Value) {
 #endif

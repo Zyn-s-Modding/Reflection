@@ -200,8 +200,11 @@ namespace {
 			const TSharedPtr<FJsonObject> Register = MakeShared<FJsonObject>();
 			Register->SetStringField(TEXT("Name"), Name);
 			if (Values.IsValid()) {
-				if (const TSharedPtr<FJsonValue> Default = Values->TryGetField(Name); Default.IsValid()) {
-					Register->SetField(TEXT("Tag"), Default);
+				{
+					const TSharedPtr<FJsonValue> Default = Values->TryGetField(Name);
+					if (Default.IsValid()) {
+						Register->SetField(TEXT("Tag"), Default);
+					}
 				}
 			}
 			Registers.Add(MakeShared<FJsonValueObject>(Register));
@@ -209,8 +212,11 @@ namespace {
 
 		const TSharedPtr<FJsonObject> Storage = MakeShared<FJsonObject>();
 		Storage->SetArrayField(TEXT("Properties"), Registers);
-		if (const TSharedPtr<FJsonValue> Paths = Fields.JsonObject->TryGetField(TEXT("PropertyPathDescriptions")); Paths.IsValid()) {
-			Storage->SetField(TEXT("PropertyPathDescriptions"), Paths);
+		{
+			const TSharedPtr<FJsonValue> Paths = Fields.JsonObject->TryGetField(TEXT("PropertyPathDescriptions"));
+			if (Paths.IsValid()) {
+				Storage->SetField(TEXT("PropertyPathDescriptions"), Paths);
+			}
 		}
 		VM->SetObjectField(Field, Storage);
 	}

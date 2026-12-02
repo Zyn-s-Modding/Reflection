@@ -1,6 +1,7 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Modules/Tools/SelectedAssetsBase.h"
+#include "Engine/Compatibility.h" /* LeftInline and friends */
 
 #include "ContentBrowserModule.h"
 #include "IContentBrowserSingleton.h"
@@ -78,7 +79,10 @@ void TSelectedAssetsBase::RequestNext() {
 	 * is, then at each path that redirects here, until Cloud has one. */
 	TArray<FString> Paths { Queue[QueueIndex] };
 	FString Package = Queue[QueueIndex];
-	if (int32 Dot; Package.FindChar(TEXT('.'), Dot)) Package.LeftInline(Dot);
+	{
+		int32 Dot;
+		if (Package.FindChar(TEXT('.'), Dot)) LeftInline(Package, Dot);
+	}
 	Paths.Append(FRRedirects::Sources(Package));
 
 	/* One request at a time: Process deserializes into live assets, and the tools were written

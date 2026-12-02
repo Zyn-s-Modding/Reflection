@@ -6,7 +6,10 @@
 #include "Engine/Log.h"
 
 void IDataAssetImporter::Repair(UObject* Asset) const {
-	if (const int32 Wrote = FItemDefinitionData::Apply(Asset, GetAssetData(), GetObjectSerializer()); Wrote > 0) {
-		UE_LOG(LogReflection, Display, TEXT("%d thing(s) the data list stood for were read onto \"%s\""), Wrote, *GetAssetName());
+	{
+		const int32 Wrote = FItemDefinitionData::Apply(Asset, GetAssetData(), GetObjectSerializer());
+		if (Wrote > 0) {
+			UE_LOG(LogReflection, Display, TEXT("%d thing(s) the data list stood for were read onto \"%s\""), Wrote, *GetAssetName());
+		}
 	}
 }

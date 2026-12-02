@@ -198,11 +198,19 @@
 	#define UE4_23_BELOW 0
 #endif
 
-/* The oldest engine Reflection builds against */
 #if ENGINE_UE4 && ENGINE_MINOR_VERSION <= 22
 	#define UE4_22_BELOW 1
 #else
 	#define UE4_22_BELOW 0
+#endif
+
+/* The oldest engines Reflection builds against: 4.20, the version a good number of older games
+ * shipped on. These build at C++14 (their build rules cannot ask for anything newer), so the
+ * sources keep to C++14 throughout. Only 4.20 itself is verified; 4.21 shares its branches. */
+#if ENGINE_UE4 && ENGINE_MINOR_VERSION <= 21
+	#define UE4_21_BELOW 1
+#else
+	#define UE4_21_BELOW 0
 #endif
 
 #if ENGINE_UE5 && ENGINE_MINOR_VERSION < 2
@@ -322,6 +330,127 @@ FORCEINLINE bool operator!=(TYPE_OF_NULLPTR, const TSharedPtr<ObjectType, Mode>&
 }
 #endif
 
+/* StaticEnum<T>() is a 4.21 template. Before that each enum is only reachable by its name, so the
+ * name is read back off the template's own signature, which the compiler spells out with T in
+ * it, and the enum is found by that. Once per type. */
+#if UE4_21_BELOW
+template <typename TEnum>
+UEnum* StaticEnum() {
+	static UEnum* Found = nullptr;
+
+	if (Found == nullptr) {
+#if defined(_MSC_VER) && !defined(__clang__)
+		/* "class UEnum *__cdecl StaticEnum<enum TextureAddress>(void)" */
+		FString Name = ANSI_TO_TCHAR(__FUNCSIG__);
+		Name.Split(TEXT("StaticEnum<"), nullptr, &Name);
+		Name.Split(TEXT(">("), &Name, nullptr, ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+#else
+		/* "UEnum *StaticEnum() [TEnum = TextureAddress]" */
+		FString Name = ANSI_TO_TCHAR(__PRETTY_FUNCTION__);
+		Name.Split(TEXT("TEnum = "), nullptr, &Name);
+		Name.Split(TEXT("]"), &Name, nullptr, ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+#endif
+		Name.RemoveFromStart(TEXT("enum "));
+		Name.RemoveFromStart(TEXT("class "));
+
+		/* A namespaced enum is named for its namespace, not for the Type inside it */
+		Name.RemoveFromEnd(TEXT("::Type"));
+
+		FString Last;
+		if (Name.Split(TEXT("::"), nullptr, &Last, ESearchCase::CaseSensitive, ESearchDir::FromEnd)) {
+			Name = Last;
+		}
+
+		Found = FindObject<UEnum>(ANY_PACKAGE, *Name.TrimStartAndEnd());
+	}
+
+	return Found;
+}
+#endif
+
+/* TArray, TMap and TSet only learned IsEmpty() in 4.25, where FString has always had it. Asked
+ * through here, a type with its own IsEmpty answers with it, so nothing changes on engines that
+ * have one, and a container from before then is empty when it has nothing in it. */
+namespace ReflectionIsEmpty {
+	template <typename T>
+	FORCEINLINE auto Ask(const T& Value, int) -> decltype(Value.IsEmpty()) {
+		return Value.IsEmpty();
+	}
+
+	template <typename T>
+	FORCEINLINE auto Ask(const T& Value, long) -> decltype(Value.Num() == 0) {
+		return Value.Num() == 0;
+	}
+}
+
+template <typename T>
+FORCEINLINE bool IsEmptyOf(const T& Value) {
+	return ReflectionIsEmpty::Ask(Value, 0);
+}
+
+/* INVTEXT is a 4.22 macro: culture invariant text out of a literal */
+#ifndef INVTEXT
+#define INVTEXT(InTextLiteral) FText::FromString(TEXT(InTextLiteral))
+#endif
+
+/* FindFirstObject is 5.1's name for searching every package for an object of a given name */
+#if !UE5_1_BEYOND
+enum class EFindFirstObjectOptions : uint8 {
+	None = 0,
+	NativeFirst = 1
+};
+
+template <typename T>
+T* FindFirstObject(const TCHAR* Name, EFindFirstObjectOptions Options = EFindFirstObjectOptions::None) {
+	return FindObject<T>(ANY_PACKAGE, Name);
+}
+#endif
+
+/* A package could only be made inside an outer, if only a null one, before 4.26 */
+#if UE4_25_BELOW
+inline UPackage* CreatePackage(const TCHAR* PackageName) {
+	return CreatePackage(nullptr, PackageName);
+}
+#endif
+
+/* Whether a content root such as "/Game/" or "/SomePlugin/" is mounted. Before MountPointExists
+ * the same is answered by asking which mount point a path under it belongs to. */
+inline bool PackageMountPointExists(const FString& Root) {
+#if UE4_21_BELOW
+	return !FPackageName::GetPackageMountPoint(Root).IsNone();
+#else
+	return FPackageName::MountPointExists(Root);
+#endif
+}
+
+/* Whether a path is the directory or anything under it */
+inline bool PathIsUnderDirectory(const FString& InPath, const FString& InDirectory) {
+#if UE4_21_BELOW
+	FString Path = InPath;
+	FString Directory = InDirectory;
+	FPaths::NormalizeFilename(Path);
+	FPaths::NormalizeDirectoryName(Directory);
+
+	if (!Path.StartsWith(Directory)) return false;
+
+	return Path.Len() == Directory.Len() || Path[Directory.Len()] == TEXT('/');
+#else
+	return FPaths::IsUnderDirectory(InPath, InDirectory);
+#endif
+}
+
+/* Text read back the way the engine writes it out; where the reading stopped, or null if it failed.
+ * Before ReadFromBuffer the same reader went by ReadFromString and counted what it read. */
+inline const TCHAR* ReadTextFromBuffer(const TCHAR* Buffer, FText& OutValue) {
+#if UE4_21_BELOW
+	int32 Read = 0;
+
+	return FTextStringHelper::ReadFromString(Buffer, OutValue, nullptr, nullptr, &Read) ? Buffer + Read : nullptr;
+#else
+	return FTextStringHelper::ReadFromBuffer(Buffer, OutValue);
+#endif
+}
+
 /* FName and FGuid only grew constructors taking an FString later on. Reflection turns strings out
  * of JSON into both of these all over the place, so the version split lives here once rather than
  * at every call site. */
@@ -362,6 +491,22 @@ inline void LeftInline(FString& String, const int32 Count) {
 	String = String.Left(Count);
 #else
 	String.LeftInline(Count);
+#endif
+}
+
+inline void LeftChopInline(FString& String, const int32 Count) {
+#if UE4_24_BELOW
+	String = String.LeftChop(Count);
+#else
+	String.LeftChopInline(Count);
+#endif
+}
+
+inline void RightChopInline(FString& String, const int32 Count) {
+#if UE4_24_BELOW
+	String = String.RightChop(Count);
+#else
+	String.RightChopInline(Count);
 #endif
 }
 
@@ -478,6 +623,8 @@ public:
 
 	TObjectType* Get() const { return WeakPtr.Get(); }
 
+	TObjectType* operator->() const { return Get(); }
+
 	bool IsValid() const { return WeakPtr.IsValid(); }
 
 	void Reset() { WeakPtr.Reset(); }
@@ -578,7 +725,80 @@ inline FStaticMeshRenderData* GetStaticMeshRenderData(UStaticMesh* Mesh) {
  * back onto the description they already sit on. */
 #if UE4_23_BELOW
 #include "MeshDescription.h"
+
+#if WITH_EDITOR && UE4_21_BELOW
+#include "SkelImport.h"
+
+namespace SkeletalMeshImportData {
+	typedef ::VMaterial FMaterial;
+	typedef ::VTriangle FTriangle;
+	typedef ::VVertex FVertex;
+	typedef ::VRawBoneInfluence FRawBoneInfluence;
+	typedef ::FMeshWedge FMeshWedge;
+	typedef ::FMeshFace FMeshFace;
+	typedef ::FVertInfluence FVertInfluence;
+}
+#endif
 #include "MeshAttributes.h"
+
+/* 4.22 is where an attribute set handed out refs. Before that it hands out one array per channel
+ * index, so a ref is put back together from the set and the attribute's name: the same reads and
+ * writes, each going to the array for the channel asked about. */
+#if UE4_21_BELOW
+template <typename ElementIDType, typename AttributeType>
+class TLegacyMeshAttributesRef {
+public:
+	TLegacyMeshAttributesRef(TAttributesSet<ElementIDType>& InAttributeSet, const FName InName) : AttributeSet(&InAttributeSet), Name(InName) {}
+
+	AttributeType& operator[](const ElementIDType ElementID) const {
+		return AttributeSet->template GetAttributes<AttributeType>(Name, 0)[ElementID];
+	}
+
+	AttributeType Get(const ElementIDType ElementID, const int32 Index = 0) const {
+		return AttributeSet->template GetAttributes<AttributeType>(Name, Index)[ElementID];
+	}
+
+	void Set(const ElementIDType ElementID, const int32 Index, const AttributeType& Value) const {
+		AttributeSet->template GetAttributes<AttributeType>(Name, Index)[ElementID] = Value;
+	}
+
+	void Set(const ElementIDType ElementID, const AttributeType& Value) const {
+		Set(ElementID, 0, Value);
+	}
+
+	int32 GetNumIndices() const {
+		return AttributeSet->template GetAttributeIndexCount<AttributeType>(Name);
+	}
+
+	void SetNumIndices(const int32 NumIndices) const {
+		AttributeSet->template SetAttributeIndexCount<AttributeType>(Name, NumIndices);
+	}
+
+	bool IsValid() const {
+		return AttributeSet->template HasAttribute<AttributeType>(Name);
+	}
+
+private:
+	TAttributesSet<ElementIDType>* AttributeSet;
+	FName Name;
+};
+
+template <typename AttributeType> using TVertexAttributesRef = TLegacyMeshAttributesRef<FVertexID, AttributeType>;
+template <typename AttributeType> using TVertexInstanceAttributesRef = TLegacyMeshAttributesRef<FVertexInstanceID, AttributeType>;
+template <typename AttributeType> using TEdgeAttributesRef = TLegacyMeshAttributesRef<FEdgeID, AttributeType>;
+template <typename AttributeType> using TPolygonAttributesRef = TLegacyMeshAttributesRef<FPolygonID, AttributeType>;
+template <typename AttributeType> using TPolygonGroupAttributesRef = TLegacyMeshAttributesRef<FPolygonGroupID, AttributeType>;
+
+template <typename AttributeType, typename ElementIDType>
+TLegacyMeshAttributesRef<ElementIDType, AttributeType> GetMeshAttributesRef(TAttributesSet<ElementIDType>& AttributeSet, const FName Name) {
+	return TLegacyMeshAttributesRef<ElementIDType, AttributeType>(AttributeSet, Name);
+}
+#else
+template <typename AttributeType, typename AttributeSetType>
+auto GetMeshAttributesRef(AttributeSetType& AttributeSet, const FName Name) -> decltype(AttributeSet.template GetAttributesRef<AttributeType>(Name)) {
+	return AttributeSet.template GetAttributesRef<AttributeType>(Name);
+}
+#endif
 
 struct FStaticMeshAttributes {
 	explicit FStaticMeshAttributes(FMeshDescription& InMeshDescription) : MeshDescription(InMeshDescription) {}
@@ -586,37 +806,96 @@ struct FStaticMeshAttributes {
 	void Register() const { UStaticMesh::RegisterMeshAttributes(MeshDescription); }
 
 	TVertexAttributesRef<FVector> GetVertexPositions() const {
-		return MeshDescription.VertexAttributes().GetAttributesRef<FVector>(MeshAttribute::Vertex::Position);
+		return GetMeshAttributesRef<FVector>(MeshDescription.VertexAttributes(), MeshAttribute::Vertex::Position);
 	}
 
 	TVertexInstanceAttributesRef<FVector> GetVertexInstanceNormals() const {
-		return MeshDescription.VertexInstanceAttributes().GetAttributesRef<FVector>(MeshAttribute::VertexInstance::Normal);
+		return GetMeshAttributesRef<FVector>(MeshDescription.VertexInstanceAttributes(), MeshAttribute::VertexInstance::Normal);
 	}
 
 	TVertexInstanceAttributesRef<FVector> GetVertexInstanceTangents() const {
-		return MeshDescription.VertexInstanceAttributes().GetAttributesRef<FVector>(MeshAttribute::VertexInstance::Tangent);
+		return GetMeshAttributesRef<FVector>(MeshDescription.VertexInstanceAttributes(), MeshAttribute::VertexInstance::Tangent);
 	}
 
 	TVertexInstanceAttributesRef<float> GetVertexInstanceBinormalSigns() const {
-		return MeshDescription.VertexInstanceAttributes().GetAttributesRef<float>(MeshAttribute::VertexInstance::BinormalSign);
+		return GetMeshAttributesRef<float>(MeshDescription.VertexInstanceAttributes(), MeshAttribute::VertexInstance::BinormalSign);
 	}
 
 	TVertexInstanceAttributesRef<FVector4> GetVertexInstanceColors() const {
-		return MeshDescription.VertexInstanceAttributes().GetAttributesRef<FVector4>(MeshAttribute::VertexInstance::Color);
+		return GetMeshAttributesRef<FVector4>(MeshDescription.VertexInstanceAttributes(), MeshAttribute::VertexInstance::Color);
 	}
 
 	TVertexInstanceAttributesRef<FVector2D> GetVertexInstanceUVs() const {
-		return MeshDescription.VertexInstanceAttributes().GetAttributesRef<FVector2D>(MeshAttribute::VertexInstance::TextureCoordinate);
+		return GetMeshAttributesRef<FVector2D>(MeshDescription.VertexInstanceAttributes(), MeshAttribute::VertexInstance::TextureCoordinate);
 	}
 
 	TPolygonGroupAttributesRef<FName> GetPolygonGroupMaterialSlotNames() const {
-		return MeshDescription.PolygonGroupAttributes().GetAttributesRef<FName>(MeshAttribute::PolygonGroup::ImportedMaterialSlotName);
+		return GetMeshAttributesRef<FName>(MeshDescription.PolygonGroupAttributes(), MeshAttribute::PolygonGroup::ImportedMaterialSlotName);
 	}
 
 private:
 	FMeshDescription& MeshDescription;
 };
 #endif
+
+#include "MeshDescription.h"
+
+/* A static mesh's per LOD description was its "original" one, created, read and committed under
+ * that name, until 4.22 dropped the word. Before then there is no asking whether one is valid
+ * either: getting it loads it, and there being none is a null. */
+inline FMeshDescription* CreateMeshDescriptionOf(UStaticMesh* Mesh, const int32 Lod) {
+#if UE4_21_BELOW
+	return Mesh->CreateOriginalMeshDescription(Lod);
+#else
+	return Mesh->CreateMeshDescription(Lod);
+#endif
+}
+
+inline void CommitMeshDescriptionOf(UStaticMesh* Mesh, const int32 Lod) {
+#if UE4_21_BELOW
+	Mesh->CommitOriginalMeshDescription(Lod);
+#else
+	Mesh->CommitMeshDescription(Lod);
+#endif
+}
+
+/* Null when the LOD has none */
+inline FMeshDescription* GetMeshDescriptionOf(UStaticMesh* Mesh, const int32 Lod) {
+#if UE4_21_BELOW
+	return Mesh->GetOriginalMeshDescription(Lod);
+#else
+	return Mesh->IsMeshDescriptionValid(Lod) ? Mesh->GetMeshDescription(Lod) : nullptr;
+#endif
+}
+
+/* A polygon made from its corners. 4.22 is where the description learned to find or make the edges
+ * between them itself; before that each corner is handed in with the edge leading on from it. */
+inline FPolygonID CreateMeshPolygon(FMeshDescription& MeshDescription, const FPolygonGroupID GroupID, const TArray<FVertexInstanceID>& Corners) {
+#if UE4_21_BELOW
+	TArray<FMeshDescription::FContourPoint> Perimeter;
+	Perimeter.Reserve(Corners.Num());
+
+	for (int32 Corner = 0; Corner < Corners.Num(); ++Corner) {
+		const FVertexID From = MeshDescription.GetVertexInstanceVertex(Corners[Corner]);
+		const FVertexID To = MeshDescription.GetVertexInstanceVertex(Corners[(Corner + 1) % Corners.Num()]);
+
+		FEdgeID EdgeID = MeshDescription.GetVertexPairEdge(From, To);
+
+		if (EdgeID == FEdgeID::Invalid) {
+			EdgeID = MeshDescription.CreateEdge(From, To);
+		}
+
+		FMeshDescription::FContourPoint Point;
+		Point.VertexInstanceID = Corners[Corner];
+		Point.EdgeID = EdgeID;
+		Perimeter.Add(Point);
+	}
+
+	return MeshDescription.CreatePolygon(GroupID, Perimeter);
+#else
+	return MeshDescription.CreatePolygon(GroupID, Corners);
+#endif
+}
 
 /* The sub input node became the linked input pose node in 4.24, under the same shape */
 #if UE4_23_BELOW

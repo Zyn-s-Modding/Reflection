@@ -8,6 +8,7 @@
 #include "Sound/SoundNodeMixer.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "Misc/App.h"
 #include "Modules/ModuleManager.h"
 
 #include "Engine/Log.h"
@@ -49,6 +50,41 @@ namespace {
 		return false;
 	}
 
+	/* -2 until asked, then 1 when the source game declares its own profiles, 0 when it does not,
+	 * -1 when its config could not be read */
+	int8 GSourceSoundGroups = -2;
+
+	/* Whether the source game's own config declares sound groups. A game that does not runs on
+	 * the engine's defaults, which this project already has, so there is nothing to add. */
+	int8 SourceDeclaresSoundGroups(const FString& SourcePath) {
+		if (GSourceSoundGroups != -2) return GSourceSoundGroups;
+
+		FString Root = SourcePath;
+		Root.RemoveFromStart(TEXT("/"));
+		{
+			int32 Slash;
+			if (Root.FindChar(TEXT('/'), Slash)) Root = Root.Left(Slash);
+		}
+		if (Root.IsEmpty() || Root == TEXT("Game")) Root = FApp::GetProjectName();
+
+		bool bReadAny = false;
+		for (const TCHAR* File : { TEXT("Config/DefaultEngine.ini"), TEXT("Config/Windows/WindowsEngine.ini") }) {
+			TArray<uint8> Data;
+			if (!Cloud::Export::GetBinaryBlocking(Root / File, TEXT("application/octet-stream"), Data)) continue;
+			bReadAny = true;
+
+			FString Contents;
+			FFileHelper::BufferToString(Contents, Data.GetData(), Data.Num());
+			if (Contents.Contains(SoundGroupsSection)) {
+				GSourceSoundGroups = 1;
+				return GSourceSoundGroups;
+			}
+		}
+
+		GSourceSoundGroups = bReadAny ? 0 : -1;
+		return GSourceSoundGroups;
+	}
+
 	/* Whether a node's class here takes fewer inputs than the game wired into it, which makes it a
 	 * different class from the game's under the same name, and one a mixer stands in for */
 	bool NeedsStandIn(const UClass* Class, const FUObjectExport* Export, int32& OutTakes, int32& OutWires) {
@@ -61,7 +97,7 @@ namespace {
 		const FName Module(*FPackageName::GetShortName(Class->GetOutermost()->GetName()));
 		const FString ModuleFile = FModuleManager::Get().GetModuleFilename(Module);
 
-		if (ModuleFile.IsEmpty() || FPaths::IsUnderDirectory(FPaths::ConvertRelativePathToFull(ModuleFile), FPaths::ConvertRelativePathToFull(FPaths::EngineDir()))) {
+		if (ModuleFile.IsEmpty() || PathIsUnderDirectory(FPaths::ConvertRelativePathToFull(ModuleFile), FPaths::ConvertRelativePathToFull(FPaths::EngineDir()))) {
 			return false;
 		}
 
@@ -70,7 +106,7 @@ namespace {
 
 		if (!Properties.IsValid() || !Properties->TryGetArrayField(TEXT("ChildNodes"), Listed)) return false;
 
-		OutTakes = Class->GetDefaultObject<USoundNode>()->GetMaxChildNodes();
+		OutTakes = const_cast<UClass*>(Class)->GetDefaultObject<USoundNode>()->GetMaxChildNodes();
 		OutWires = Listed->Num();
 
 		return OutWires > OutTakes;
@@ -86,12 +122,17 @@ namespace {
 }
 
 /* Sound groups are ini-only, with no page in Project Settings to notice them missing on */
-void ISoundGraph::NotifySoundGroupsUnconfigured() {
+void ISoundGraph::NotifySoundGroupsUnconfigured(const FString& SourcePath) {
 	if (GSoundGroupsDeclared < 0) {
 		GSoundGroupsDeclared = ProjectDeclaresSoundGroups() ? 1 : 0;
 	}
 
 	if (GSoundGroupsDeclared == 1) {
+		return;
+	}
+
+	/* The game shipped without any of its own either, so both run on the same engine defaults */
+	if (SourceDeclaresSoundGroups(SourcePath) == 0) {
 		return;
 	}
 
@@ -134,14 +175,20 @@ void ISoundGraph::ConstructNodes(USoundCue* SoundCue, TMap<FString, USoundNode*>
 	auto AddWired = [&Wired](const TSharedPtr<FJsonValue>& Value) {
 		const TSharedPtr<FJsonObject> Reference = Value.IsValid() && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
 
-		if (FString Named; Reference.IsValid() && Reference->TryGetStringField(TEXT("ObjectName"), Named)) {
-			Wired.Add(ExtractNodeName(Named));
+		{
+			FString Named;
+			if (Reference.IsValid() && Reference->TryGetStringField(TEXT("ObjectName"), Named)) {
+				Wired.Add(ExtractNodeName(Named));
+			}
 		}
 	};
 
 	if (AssetExport != nullptr && AssetExport->JsonObject.IsValid() && AssetExport->JsonObject->HasField(TEXT("Properties"))) {
-		if (const TSharedPtr<FJsonObject>& AssetProperties = AssetExport->GetProperties(); AssetProperties.IsValid()) {
-			AddWired(AssetProperties->TryGetField(TEXT("FirstNode")));
+		{
+			const TSharedPtr<FJsonObject>& AssetProperties = AssetExport->GetProperties();
+			if (AssetProperties.IsValid()) {
+				AddWired(AssetProperties->TryGetField(TEXT("FirstNode")));
+			}
 		}
 	}
 
@@ -176,14 +223,17 @@ void ISoundGraph::ConstructNodes(USoundCue* SoundCue, TMap<FString, USoundNode*>
 			 * takes one and plays only that, which is the empty first. Dropping the rest leaves the
 			 * cue silent, so a mixer of everything it was wired to stands in, and whatever the game
 			 * could have played through it still plays. */
-			if (int32 Takes = 0, Wires = 0; NeedsStandIn(Class, Export, Takes, Wires)) {
-				FImportIssues::Report(
-					EImportIssue::Data,
-					FString::Printf(TEXT("%s takes %d input(s) here, and the game wired %d into it"), *Type, Takes, Wires),
-					FString::Printf(TEXT("\"%s\" became a mixer of what it was wired to, so the cue still plays what went through it, without whatever choosing %s did in the game."), *Name, *Type)
-				);
+			{
+				int32 Takes = 0, Wires = 0;
+				if (NeedsStandIn(Class, Export, Takes, Wires)) {
+					FImportIssues::Report(
+						EImportIssue::Data,
+						FString::Printf(TEXT("%s takes %d input(s) here, and the game wired %d into it"), *Type, Takes, Wires),
+						FString::Printf(TEXT("\"%s\" became a mixer of what it was wired to, so the cue still plays what went through it, without whatever choosing %s did in the game."), *Name, *Type)
+					);
 
-				Type = USoundNodeMixer::StaticClass()->GetName();
+					Type = USoundNodeMixer::StaticClass()->GetName();
+				}
 			}
 
 			USoundNode* SoundCueNode = CreateEmptyNode(FName(*Name), FName(*Type), SoundCue);
@@ -276,23 +326,26 @@ void ISoundGraph::SetupNodes(const USoundCue* SoundCueAsset, TMap<FString, USoun
 			/* A mixer standing in for a node that couldn't take its inputs plays each of them once.
 			 * An input the game wired to two pins, to be picked either way, is one sound and not two
 			 * on top of each other, and an empty pin is nothing to mix. */
-			if (int32 Takes = 0, Wires = 0; NeedsStandIn(FindClassByType(Export->GetType().ToString()), Export, Takes, Wires)) {
-				TArray<TSharedPtr<FJsonValue>> Distinct;
-				TSet<FString> Seen;
+			{
+				int32 Takes = 0, Wires = 0;
+				if (NeedsStandIn(FindClassByType(Export->GetType().ToString()), Export, Takes, Wires)) {
+					TArray<TSharedPtr<FJsonValue>> Distinct;
+					TSet<FString> Seen;
 
-				for (const TSharedPtr<FJsonValue>& Value : CurrentNodeChildNodes) {
-					const TSharedPtr<FJsonObject> Child = Value.IsValid() && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
+					for (const TSharedPtr<FJsonValue>& Value : CurrentNodeChildNodes) {
+						const TSharedPtr<FJsonObject> Child = Value.IsValid() && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
 
-					FString Named;
-					if (!Child.IsValid() || !Child->TryGetStringField(TEXT("ObjectName"), Named)) continue;
+						FString Named;
+						if (!Child.IsValid() || !Child->TryGetStringField(TEXT("ObjectName"), Named)) continue;
 
-					bool bAlready = false;
-					Seen.Add(Named, &bAlready);
+						bool bAlready = false;
+						Seen.Add(Named, &bAlready);
 
-					if (!bAlready) Distinct.Add(Value);
+						if (!bAlready) Distinct.Add(Value);
+					}
+
+					CurrentNodeChildNodes = MoveTemp(Distinct);
 				}
-
-				CurrentNodeChildNodes = MoveTemp(Distinct);
 			}
 
 			/* Save an index of the current connection */

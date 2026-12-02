@@ -41,28 +41,37 @@ inline void ReadPropertyReference(const FUObjectJsonValueExport& Property, FStri
 	}
 
 	if (Member.IsEmpty()) {
-		if (const TArray<TSharedPtr<FJsonValue>>* Path = nullptr; Property.JsonObject->TryGetArrayField(TEXT("Path"), Path) && Path->Num() > 0) {
-			Member = (*Path)[Path->Num() - 1]->AsString();
+		{
+			const TArray<TSharedPtr<FJsonValue>>* Path = nullptr;
+			if (Property.JsonObject->TryGetArrayField(TEXT("Path"), Path) && Path->Num() > 0) {
+				Member = (*Path)[Path->Num() - 1]->AsString();
+			}
 		}
 	}
 
 	/* Or as the property written out in full beside what holds it: the member is the inner one's
 	 * name, and the struct is its owner. A member of a struct a blueprint declared is said this way,
 	 * and read any other way it names nothing. */
-	if (const TSharedPtr<FJsonObject>* Inner = nullptr; Property.JsonObject->TryGetObjectField(TEXT("Property"), Inner)) {
-		if (Member.IsEmpty()) {
-			(*Inner)->TryGetStringField(TEXT("Name"), Member);
-		}
+	{
+		const TSharedPtr<FJsonObject>* Inner = nullptr;
+		if (Property.JsonObject->TryGetObjectField(TEXT("Property"), Inner)) {
+			if (Member.IsEmpty()) {
+				(*Inner)->TryGetStringField(TEXT("Name"), Member);
+			}
 
-		const TSharedPtr<FJsonObject>* Holder = nullptr;
-		FString Spelled;
+			const TSharedPtr<FJsonObject>* Holder = nullptr;
+			FString Spelled;
 
-		if (Owner.IsEmpty() && Property.JsonObject->TryGetObjectField(TEXT("Owner"), Holder) && (*Holder)->TryGetStringField(TEXT("ObjectName"), Spelled)) {
-			/* UserDefinedStruct'SomeStruct' -> SomeStruct */
-			if (FString Held; Spelled.Split(TEXT("'"), nullptr, &Held)) {
-				Held.RemoveFromEnd(TEXT("'"));
+			if (Owner.IsEmpty() && Property.JsonObject->TryGetObjectField(TEXT("Owner"), Holder) && (*Holder)->TryGetStringField(TEXT("ObjectName"), Spelled)) {
+				/* UserDefinedStruct'SomeStruct' -> SomeStruct */
+				{
+					FString Held;
+					if (Spelled.Split(TEXT("'"), nullptr, &Held)) {
+						Held.RemoveFromEnd(TEXT("'"));
 
-				Owner = Held;
+						Owner = Held;
+					}
+				}
 			}
 		}
 	}
@@ -95,8 +104,11 @@ inline void ReadStructMemberContext(const FUObjectJsonValueExport& Variable, FSt
 	const FUObjectJsonValueExport Inside = Variable.GetObject(TEXT("StructExpression")).GetObject(TEXT("Variable"));
 
 	if (Inside.JsonObject.IsValid() && !Inside.JsonObject->TryGetStringField(TEXT("Name"), Owner)) {
-		if (const TSharedPtr<FJsonObject> Held = Inside.GetObject(TEXT("Property")).JsonObject; Held.IsValid()) {
-			Held->TryGetStringField(TEXT("Name"), Owner);
+		{
+			const TSharedPtr<FJsonObject> Held = Inside.GetObject(TEXT("Property")).JsonObject;
+			if (Held.IsValid()) {
+				Held->TryGetStringField(TEXT("Name"), Owner);
+			}
 		}
 	}
 
@@ -104,26 +116,35 @@ inline void ReadStructMemberContext(const FUObjectJsonValueExport& Variable, FSt
 
 	if (!Named.IsValid()) return;
 
-	if (const TArray<TSharedPtr<FJsonValue>>* Path = nullptr; Named->TryGetArrayField(TEXT("Path"), Path) && Path->Num() == 1) {
-		Member = (*Path)[0]->AsString();
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Path = nullptr;
+		if (Named->TryGetArrayField(TEXT("Path"), Path) && Path->Num() == 1) {
+			Member = (*Path)[0]->AsString();
 
-		return;
+			return;
+		}
 	}
 
 	/* Spelled as a reference, of which the member is whatever comes after the class it is on */
-	if (FString Spelled; Named->TryGetStringField(TEXT("ObjectName"), Spelled)) {
-		Spelled.Split(TEXT(":"), nullptr, &Spelled);
+	{
+		FString Spelled;
+		if (Named->TryGetStringField(TEXT("ObjectName"), Spelled)) {
+			Spelled.Split(TEXT(":"), nullptr, &Spelled);
 
-		Member = Spelled.Replace(TEXT("'"), TEXT(""));
+			Member = Spelled.Replace(TEXT("'"), TEXT(""));
 
-		return;
+			return;
+		}
 	}
 
 	/* Or spelled out in full, which is how a member of a struct the blueprint itself made is said:
 	 * an animation blueprint's own slots for the values it folds away are one of those, and a write
 	 * into one of them names nothing else */
-	if (const TSharedPtr<FJsonObject>* Held = nullptr; Named->TryGetObjectField(TEXT("Property"), Held)) {
-		(*Held)->TryGetStringField(TEXT("Name"), Member);
+	{
+		const TSharedPtr<FJsonObject>* Held = nullptr;
+		if (Named->TryGetObjectField(TEXT("Property"), Held)) {
+			(*Held)->TryGetStringField(TEXT("Name"), Member);
+		}
 	}
 }
 
@@ -160,7 +181,12 @@ inline bool BringInScriptModule(const FString& ScriptPath) {
 
 		if (!bHolds) continue;
 
+#if UE4_21_BELOW
+		/* A plugin can only be mounted on demand from 4.22 on */
+		const bool bMounted = false;
+#else
 		const bool bMounted = IPluginManager::Get().MountExplicitlyLoadedPlugin(Plugin->GetName());
+#endif
 
 		UE_LOG(LogReflection, Display, TEXT("module \"%s\" is in plugin \"%s\", which %s"), *Module, *Plugin->GetName(), bMounted ? TEXT("is now mounted") : TEXT("would not mount"));
 
@@ -255,8 +281,11 @@ inline TSharedPtr<FJsonObject> GetSuperStructJsonObject(const TSharedPtr<FJsonOb
 	if (!JsonObject.IsValid()) return nullptr;
 
 	for (const TCHAR* Named : { TEXT("Next"), TEXT("SuperStruct"), TEXT("Super") }) {
-		if (const TSharedPtr<FJsonObject>* Found = nullptr; JsonObject->TryGetObjectField(Named, Found)) {
-			return *Found;
+		{
+			const TSharedPtr<FJsonObject>* Found = nullptr;
+			if (JsonObject->TryGetObjectField(Named, Found)) {
+				return *Found;
+			}
 		}
 	}
 

@@ -1,6 +1,7 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Settings/Redirector.h"
+#include "Engine/Compatibility.h" /* LeftInline and friends */
 
 #include "Importers/Constructor/Asset.h"
 #include "Misc/PackageName.h"
@@ -44,7 +45,7 @@ static bool ApplyPoint(FString& Path, const FString& From, const FString& To) {
 	FString Replacement = To;
 	FString Suffix = Path.RightChop(End);
 	if (bRooted && !Replacement.IsEmpty()) {
-		if (Replacement.EndsWith(TEXT("/")) && Suffix.StartsWith(TEXT("/"))) Suffix.RightChopInline(1);
+		if (Replacement.EndsWith(TEXT("/")) && Suffix.StartsWith(TEXT("/"))) RightChopInline(Suffix, 1);
 		else if (From.EndsWith(TEXT("/")) && !Replacement.EndsWith(TEXT("/"))) Replacement += TEXT("/");
 	}
 	Path = Path.Left(At) + Replacement + Suffix;
@@ -71,7 +72,7 @@ static bool HasOriginalAsset(const FString& Path) {
 	TArray<FAssetData> Assets;
 	const FName PackageName(*Package);
 	Registry.GetAssetsByPackageName(PackageName, Assets, true);
-	if (Assets.IsEmpty()) {
+	if (IsEmptyOf(Assets)) {
 		FString Filename;
 		if (!PackageFileOf(Package, Filename)) return false;
 		Registry.ScanFilesSynchronous({Filename});
@@ -146,7 +147,7 @@ void FRRedirects::Redirect(FString& Path, const FString& AlternatePackage) {
 	if (!FAssetUtilities::OnlyUnder.IsEmpty() && Destination.StartsWith(TEXT("/")) && !FAssetUtilities::IsAllowedDestination(Destination)) {
 		const int32 Slash = Destination.Find(TEXT("/"), ESearchCase::CaseSensitive, ESearchDir::FromStart, 1);
 		const FString Root = Slash == INDEX_NONE ? Destination + TEXT("/") : Destination.Left(Slash + 1);
-		if (Root.Len() > 2 && !FPackageName::MountPointExists(Root)) {
+		if (Root.Len() > 2 && !PackageMountPointExists(Root)) {
 			FString Under = FAssetUtilities::OnlyUnder;
 			while (Under.RemoveFromEnd(TEXT("/"))) {}
 			Destination = Under + Destination;
@@ -205,8 +206,11 @@ FString FRRedirects::RedirectReference(const FString& Reference) {
 	FString Path = Reference.TrimStartAndEnd();
 
 	/* Written with its kind in front of it, Class'/Game/A/B.B_C', which is the path in the quotes */
-	if (int32 Quote; Path.EndsWith(TEXT("'")) && Path.FindChar(TEXT('\''), Quote) && Quote < Path.Len() - 1) {
-		Path = Path.Mid(Quote + 1, Path.Len() - Quote - 2);
+	{
+		int32 Quote;
+		if (Path.EndsWith(TEXT("'")) && Path.FindChar(TEXT('\''), Quote) && Quote < Path.Len() - 1) {
+			Path = Path.Mid(Quote + 1, Path.Len() - Quote - 2);
+		}
 	}
 
 	if (Path.IsEmpty() || Path == TEXT("None")) return FString();
@@ -235,11 +239,14 @@ FString FRRedirects::RedirectReference(const FString& Reference) {
 	 * are kept apart, and the redirect asks after that one as well, as it does for a hard reference */
 	FString SplitPackage;
 
-	if (const UReflectionSettings* Settings = GetSettings(); Settings != nullptr && Settings->bRedirectOnlyMissingAssets && Rest.StartsWith(TEXT("."))) {
-		const FString Asset = Rest.RightChop(1);
+	{
+		const UReflectionSettings* Settings = GetSettings();
+		if (Settings != nullptr && Settings->bRedirectOnlyMissingAssets && Rest.StartsWith(TEXT("."))) {
+			const FString Asset = Rest.RightChop(1);
 
-		if (!Asset.IsEmpty() && !Asset.Contains(TEXT(":")) && !Asset.Contains(TEXT(".")) && Asset != FPackageName::GetShortName(Package)) {
-			SplitPackage = FPackageName::GetLongPackagePath(Package) / Asset;
+			if (!Asset.IsEmpty() && !Asset.Contains(TEXT(":")) && !Asset.Contains(TEXT(".")) && Asset != FPackageName::GetShortName(Package)) {
+				SplitPackage = FPackageName::GetLongPackagePath(Package) / Asset;
+			}
 		}
 	}
 
@@ -250,8 +257,11 @@ FString FRRedirects::RedirectReference(const FString& Reference) {
 	 * Where the engine has it, it is the engine's, the same as a hard reference finds it. */
 	if (Package.Equals(Before, ESearchCase::CaseSensitive) && FPackageName::IsValidLongPackageName(Package)
 		&& FindPackage(nullptr, *Package) == nullptr && !FPackageName::DoesPackageExist(Package)) {
-		if (FString Destination; FAssetUtilities::TryGetEngineContentDestination(Package, Destination)) {
-			Package = Destination;
+		{
+			FString Destination;
+			if (FAssetUtilities::TryGetEngineContentDestination(Package, Destination)) {
+				Package = Destination;
+			}
 		}
 	}
 
@@ -308,7 +318,7 @@ TArray<FString> FRRedirects::Sources(const FString& Path) {
 	Path.ParseIntoArray(Segments, TEXT("/"));
 
 	for (int32 Cut = 1; Cut < Segments.Num(); ++Cut) {
-		const FString Candidate = TEXT("/") + FString::Join(TArrayView<const FString>(Segments).RightChop(Cut), TEXT("/"));
+		const FString Candidate = TEXT("/") + FString::Join(TArray<FString>(Segments.GetData() + Cut, Segments.Num() - Cut), TEXT("/"));
 
 		FString Destination;
 		if (FAssetUtilities::TryGetEngineContentDestination(Candidate, Destination) && Destination.Equals(Path, ESearchCase::IgnoreCase)) {

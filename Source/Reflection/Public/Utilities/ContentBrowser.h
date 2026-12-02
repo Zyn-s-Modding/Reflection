@@ -13,7 +13,7 @@
 #if UE4_25_BELOW
 #include "AssetRegistryModule.h"
 #else
-#include "AssetRegistry/AssetRegistryModule.h"
+#include "Engine/Compatibility.h" /* the asset registry, from wherever this engine keeps it */
 #endif
 #include "Engine/Log.h"
 #include "Framework/Application/SlateApplication.h"
@@ -60,7 +60,7 @@ public:
 
 private:
 	friend void BrowseToAsset(UObject* Asset);
-	static inline FScopedImportBrowse* Active = nullptr;
+	static FScopedImportBrowse* Active;
 	FScopedImportBrowse* Previous;
 	TWeakObjectPtr<UObject> LastAsset;
 };
@@ -166,11 +166,23 @@ inline FString GetSelectedContentBrowserFolder() {
 	 * its parent: every reflect from there took in the folder above the one that was asked for, and
 	 * everything else beneath it. */
 	TArray<FString> SelectedFolders;
+
+#if UE4_21_BELOW
+	/* The content browser can't be asked for a selected folder before 4.22, so the nearest thing
+	 * it can say stands in: the folder holding the first selected asset. */
+	TArray<FAssetData> SelectedAssets;
+	ContentBrowserModule.Get().GetSelectedAssets(SelectedAssets);
+
+	if (SelectedAssets.Num() > 0) {
+		SelectedFolders.Add(SelectedAssets[0].PackagePath.ToString());
+	}
+#else
 	ContentBrowserModule.Get().GetSelectedFolders(SelectedFolders);
 
 	if (SelectedFolders.Num() == 0) {
 		ContentBrowserModule.Get().GetSelectedPathViewFolders(SelectedFolders);
 	}
+#endif
 
 	if (SelectedFolders.Num() == 0) {
 		return FString();

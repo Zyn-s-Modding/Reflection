@@ -23,6 +23,7 @@
     },
     "Quat": { "Fields": ["IsNormalized", "Size", "SizeSquared"], "Why": "worked out by the exporter from X, Y, Z and W" },
     "Transform": { "Fields": ["IsRotationNormalized"], "Why": "worked out by the exporter from the rotation" },
+    "SoundWave": { "Fields": ["CompressedFormatData", "RawData", "RunningPlatformData"], "Why": "the cooked audio, which comes over as the wav file the sound factory imports" },
     "ExpressionInput": { "Fields": ["ExpressionName"], "Why": "the material graph rebuild links inputs by expression itself" },
     "MaterialExpressionSetMaterialAttributes": { "Fields": ["AttributeSetNames"], "Why": "the material importer turns the attribute names into AttributeSetTypes and sizes Inputs to match" },
     "MaterialInput": { "Fields": ["ExpressionName"], "Why": "the material graph rebuild links inputs by expression itself" },

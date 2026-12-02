@@ -1,6 +1,18 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "ReflectImportCommandlet.h"
+#include "Engine/Compatibility.h"
+
+/* The headless import commandlet drives Niagara, asset compilation and render captures as they are
+ * from 4.22 on, so before that it is only a stub saying it isn't there. Imports from the editor
+ * itself are unaffected. */
+#if UE4_21_BELOW
+int32 UReflectImportCommandlet::Main(const FString& Params) {
+	UE_LOG(LogTemp, Error, TEXT("ReflectImport is not available on this engine version (4.22 or newer is needed)"));
+
+	return 1;
+}
+#else
 
 #include "Engine/World.h"
 #include "FileHelpers.h"
@@ -14,7 +26,7 @@
 #include "EdGraph/EdGraphPin.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Interfaces/ISlateNullRendererModule.h"
-#include "Styling/AppStyle.h"
+#include "Engine/Compatibility.h" /* FAppStyle */
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonWriter.h"
 
@@ -40,7 +52,9 @@
 #include "NiagaraSystem.h"
 #include "FXSystem.h"
 #include "SceneInterface.h"
+#if !UE4_21_BELOW
 #include "AssetCompilingManager.h"
+#endif
 #include "ShaderCompiler.h"
 #include "ImageUtils.h"
 #include "Components/SceneCaptureComponent2D.h"
@@ -340,8 +354,11 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 
 		FString Rest = Params.Replace(TEXT("-mirrorbridge"), TEXT(""));
 
-		if (FString Idle; FParse::Value(*Params, TEXT("bridgeidle="), Idle)) {
-			Rest.ReplaceInline(*(TEXT("-bridgeidle=") + Idle), TEXT(""));
+		{
+			FString Idle;
+			if (FParse::Value(*Params, TEXT("bridgeidle="), Idle)) {
+				Rest.ReplaceInline(*(TEXT("-bridgeidle=") + Idle), TEXT(""));
+			}
 		}
 
 		FMirrorBridge::Start([this, Rest](const FMirrorBridgeJob& Job, const TFunction<void(const FString&, bool)>& OnReflected) {
@@ -394,40 +411,43 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 	/* Many assets in one session, one cloud path per line of a file: -pathlist=<file>. Each is
 	 * imported as though it had been asked for with -path on its own, and the editor only starts
 	 * once, which for a project this size is most of the time a single import takes. */
-	if (FString Listed; FParse::Value(*Params, TEXT("pathlist="), Listed) && !Listed.IsEmpty()) {
-		TArray<FString> Lines;
+	{
+		FString Listed;
+		if (FParse::Value(*Params, TEXT("pathlist="), Listed) && !Listed.IsEmpty()) {
+			TArray<FString> Lines;
 
-		if (!FFileHelper::LoadFileToStringArray(Lines, *Listed)) {
-			UE_LOG(LogReflectImport, Error, TEXT("there is nothing to read at \"%s\""), *Listed);
+			if (!FFileHelper::LoadFileToStringArray(Lines, *Listed)) {
+				UE_LOG(LogReflectImport, Error, TEXT("there is nothing to read at \"%s\""), *Listed);
 
-			return 1;
+				return 1;
+			}
+
+			const FString Rest = Params.Replace(*(TEXT("-pathlist=") + Listed), TEXT(""));
+
+			int32 Failed = 0;
+			int32 Done = 0;
+
+			for (const FString& Line : Lines) {
+				const FString One = Line.TrimStartAndEnd();
+
+				if (One.IsEmpty() || One.StartsWith(TEXT("#"))) continue;
+
+				UE_LOG(LogReflectImport, Display, TEXT("===== importing %d of %d: %s"), ++Done, Lines.Num(), *One);
+
+				const int32 Said = Main(Rest + TEXT(" -path=") + One);
+
+				if (Said != 0) Failed++;
+
+				UE_LOG(LogReflectImport, Display, TEXT("===== done with %s: %s"), *One, Said == 0 ? TEXT("ok") : TEXT("failed"));
+
+				/* Everything an import made is saved by now, and anything a later one needs is loaded back */
+				CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+			}
+
+			UE_LOG(LogReflectImport, Display, TEXT("%d imported, %d failed"), Done - Failed, Failed);
+
+			return Failed > 0 ? 1 : 0;
 		}
-
-		const FString Rest = Params.Replace(*(TEXT("-pathlist=") + Listed), TEXT(""));
-
-		int32 Failed = 0;
-		int32 Done = 0;
-
-		for (const FString& Line : Lines) {
-			const FString One = Line.TrimStartAndEnd();
-
-			if (One.IsEmpty() || One.StartsWith(TEXT("#"))) continue;
-
-			UE_LOG(LogReflectImport, Display, TEXT("===== importing %d of %d: %s"), ++Done, Lines.Num(), *One);
-
-			const int32 Said = Main(Rest + TEXT(" -path=") + One);
-
-			if (Said != 0) Failed++;
-
-			UE_LOG(LogReflectImport, Display, TEXT("===== done with %s: %s"), *One, Said == 0 ? TEXT("ok") : TEXT("failed"));
-
-			/* Everything an import made is saved by now, and anything a later one needs is loaded back */
-			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
-		}
-
-		UE_LOG(LogReflectImport, Display, TEXT("%d imported, %d failed"), Done - Failed, Failed);
-
-		return Failed > 0 ? 1 : 0;
 	}
 
 	/* Runs a Niagara system already in the project for a while with nothing drawing it, and says
@@ -435,280 +455,311 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 	 * each component. For telling a particle drawn black because of its material from one drawn
 	 * black because the attribute the material reads is zero, without a screen to look at:
 	 * -particleprobe=/Mount/Path/System [-probeseconds=2] */
-	if (FString Probed; FParse::Value(*Params, TEXT("particleprobe="), Probed) && !Probed.IsEmpty()) {
-		if (!Probed.Contains(TEXT("."))) {
-			Probed += TEXT(".") + FPackageName::GetShortName(Probed);
-		}
-
-		UNiagaraSystem* System = LoadObject<UNiagaraSystem>(nullptr, *Probed);
-		if (System == nullptr) {
-			UE_LOG(LogReflectImport, Error, TEXT("there is no Niagara system at \"%s\""), *Probed);
-			return 1;
-		}
-
-		/* Only the emitters named, for a picture of one effect among many: -probeemitters=Ring,Flare.
-		 * The others are switched off in memory only; nothing is saved. */
-		if (FString Only; FParse::Value(*Params, TEXT("probeemitters="), Only, false) && !Only.IsEmpty()) {
-			TArray<FString> Kept;
-			Only.ParseIntoArray(Kept, TEXT(","));
-			for (FNiagaraEmitterHandle& Handle : System->GetEmitterHandles()) {
-				if (!Kept.Contains(Handle.GetName().ToString())) Handle.SetIsEnabled(false, *System, false);
-			}
-		}
-
-		System->RequestCompile(false);
-		System->WaitForCompilationComplete(true, false);
-
-		/* A GPU emitter is only ready once its compute shader is, and those compile through the
-		 * shader compiler rather than with the scripts */
-		GShaderCompilingManager->FinishAllCompilation();
-		FAssetCompilingManager::Get().FinishAllCompilation();
-
-		/* Said emitter by emitter, since the system only says whether all of them are */
-		if (!System->IsReadyToRun()) {
-			for (const FNiagaraEmitterHandle& Handle : System->GetEmitterHandles()) {
-				if (!Handle.GetIsEnabled()) continue;
-
-				const FVersionedNiagaraEmitterData* Data = Handle.GetEmitterData();
-				UE_LOG(LogReflectImport, Warning, TEXT("  %s: ready %d"), *Handle.GetName().ToString(),
-					Data != nullptr && Data->IsReadyToRun() ? 1 : 0);
-
-				if (Data == nullptr) continue;
-
-				TArray<UNiagaraScript*> Scripts;
-				Data->GetScripts(Scripts, false);
-				for (UNiagaraScript* Script : Scripts) {
-					if (Script == nullptr) continue;
-					UE_LOG(LogReflectImport, Warning, TEXT("    %s: ready %d, vm valid %d"), *Script->GetName(),
-						Script->IsReadyToRun(Data->SimTarget) ? 1 : 0, Script->GetVMExecutableData().IsValid() ? 1 : 0);
-				}
+	{
+		FString Probed;
+		if (FParse::Value(*Params, TEXT("particleprobe="), Probed) && !Probed.IsEmpty()) {
+			if (!Probed.Contains(TEXT("."))) {
+				Probed += TEXT(".") + FPackageName::GetShortName(Probed);
 			}
 
-			for (UNiagaraScript* Script : { System->GetSystemSpawnScript(), System->GetSystemUpdateScript() }) {
-				if (Script == nullptr) continue;
-				UE_LOG(LogReflectImport, Warning, TEXT("  system %s: ready %d, vm valid %d"), *Script->GetName(),
-					Script->IsReadyToRun(ENiagaraSimTarget::CPUSim) ? 1 : 0, Script->GetVMExecutableData().IsValid() ? 1 : 0);
+			UNiagaraSystem* System = LoadObject<UNiagaraSystem>(nullptr, *Probed);
+			if (System == nullptr) {
+				UE_LOG(LogReflectImport, Error, TEXT("there is no Niagara system at \"%s\""), *Probed);
+				return 1;
 			}
-		}
 
-		float Seconds = 2.0f;
-		FParse::Value(*Params, TEXT("probeseconds="), Seconds);
-
-		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("ParticleProbe"));
-		FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
-		Context.SetCurrentWorld(World);
-
-		/* A world made in a commandlet is given no FX system (UWorld::CreateFXSystem), and a
-		 * Niagara component waits for one before it activates */
-		if (World->Scene != nullptr && World->Scene->GetFXSystem() == nullptr) {
-			World->FXSystem = FFXSystemInterface::Create(World->GetFeatureLevel(), World->Scene);
-			World->Scene->SetFXSystem(World->FXSystem);
-		}
-
-		ON_SCOPE_EXIT {
-			GEngine->DestroyWorldContext(World);
-			World->DestroyWorld(false);
-		};
-
-		/* Needs -AllowCommandletRendering: a component isn't made at all where nothing can render */
-		/* Turned about Z, for what follows the component's rotation and what keeps the world's: -probeyaw=90 */
-		float Yaw = 0.0f;
-		FParse::Value(*Params, TEXT("probeyaw="), Yaw);
-
-		UNiagaraComponent* Component = UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, System, FVector::ZeroVector, FRotator(0.0f, Yaw, 0.0f), FVector(1.0f), false, false, ENCPoolMethod::None, false);
-		if (Component == nullptr) {
-			UE_LOG(LogReflectImport, Error, TEXT("\"%s\" could not be spawned (pass -AllowCommandletRendering)"), *Probed);
-			return 1;
-		}
-
-		/* Nobody is looking, so nothing is close enough for scalability to keep it */
-		Component->SetAllowScalability(false);
-
-		/* User parameters the game sets as it plays, such as one an animation notify drives from a
-		 * curve: -probeuser=BurstIndex=1,BurstIndex2=1 */
-		if (FString Users; FParse::Value(*Params, TEXT("probeuser="), Users, false)) {
-			TArray<FString> Pairs;
-			Users.ParseIntoArray(Pairs, TEXT(","));
-			for (const FString& Pair : Pairs) {
-				FString Name, Value;
-				if (Pair.Split(TEXT("="), &Name, &Value)) Component->SetVariableFloat(FName(*Name), FCString::Atof(*Value));
-			}
-		}
-
-		Component->Activate(true);
-
-		UE_LOG(LogReflectImport, Display, TEXT("spawned: registered %d, ready to run %d, world ready %d, allowed %d, scene %d, active %d"),
-			Component->IsRegistered() ? 1 : 0, System->IsReadyToRun() ? 1 : 0, Component->IsWorldReadyToRun() ? 1 : 0,
-			FNiagaraComponentSettings::IsSystemAllowedToRun(System) ? 1 : 0, World->Scene != nullptr ? 1 : 0, Component->IsActive() ? 1 : 0);
-
-		const int32 Ticks = FMath::Max(1, FMath::RoundToInt(Seconds * 30.0f));
-		Component->AdvanceSimulation(Ticks, 1.0f / 30.0f);
-
-		FNiagaraSystemInstanceControllerPtr Controller = Component->GetSystemInstanceController();
-		FNiagaraSystemInstance* Instance = Controller.IsValid() ? Controller->GetSystemInstance_Unsafe() : nullptr;
-		if (Instance == nullptr) {
-			UE_LOG(LogReflectImport, Error, TEXT("\"%s\" has no running instance after %.2fs (not ready to run?)"), *Probed, Seconds);
-			return 1;
-		}
-
-		UE_LOG(LogReflectImport, Display, TEXT("particle probe of \"%s\" after %.2fs"), *Probed, Seconds);
-
-		for (const TSharedRef<FNiagaraEmitterInstance, ESPMode::ThreadSafe>& Emitter : Instance->GetEmitters()) {
-			const FNiagaraDataSet& Data = Emitter->GetData();
-			const FNiagaraDataBuffer* Buffer = Data.GetCurrentData();
-			const bool bCPU = Data.GetSimTarget() == ENiagaraSimTarget::CPUSim;
-			const int32 Count = Buffer != nullptr && bCPU ? Buffer->GetNumInstances() : Emitter->GetNumParticles();
-
-			UE_LOG(LogReflectImport, Display, TEXT("  %s: %d particle(s), %s"),
-				*Emitter->GetEmitterHandle().GetName().ToString(), Count, bCPU ? TEXT("CPU") : TEXT("GPU, not read"));
-
-			if (!bCPU || Buffer == nullptr || Count == 0) continue;
-
-			const TArray<FNiagaraVariableBase>& Variables = Data.GetVariables();
-			const TArray<FNiagaraVariableLayoutInfo>& Layouts = Data.GetVariableLayouts();
-
-			for (int32 Index = 0; Index < Variables.Num() && Index < Layouts.Num(); ++Index) {
-				const FNiagaraVariableLayoutInfo& Layout = Layouts[Index];
-				const int32 Components = Layout.GetNumFloatComponents();
-				if (Components == 0 || Components > 4) continue;
-
-				TArray<FString> Parts;
-				for (int32 Component_ = 0; Component_ < Components; ++Component_) {
-					double Sum = 0;
-					float Least = TNumericLimits<float>::Max();
-					float Most = TNumericLimits<float>::Lowest();
-					for (int32 Particle = 0; Particle < Count; ++Particle) {
-						const float Value = *Buffer->GetInstancePtrFloat(Layout.GetFloatComponentStart() + Component_, Particle);
-						Sum += Value;
-						Least = FMath::Min(Least, Value);
-						Most = FMath::Max(Most, Value);
+			/* Only the emitters named, for a picture of one effect among many: -probeemitters=Ring,Flare.
+			 * The others are switched off in memory only; nothing is saved. */
+			{
+				FString Only;
+				if (FParse::Value(*Params, TEXT("probeemitters="), Only, false) && !Only.IsEmpty()) {
+					TArray<FString> Kept;
+					Only.ParseIntoArray(Kept, TEXT(","));
+					for (FNiagaraEmitterHandle& Handle : System->GetEmitterHandles()) {
+						if (!Kept.Contains(Handle.GetName().ToString())) Handle.SetIsEnabled(false, *System, false);
 					}
-					Parts.Add(FString::Printf(TEXT("%.3g [%.3g..%.3g]"), Sum / Count, Least, Most));
-				}
-
-				UE_LOG(LogReflectImport, Display, TEXT("    %s = %s"), *Variables[Index].GetName().ToString(), *FString::Join(Parts, TEXT(", ")));
-			}
-		}
-
-		/* And a picture of it, for what the numbers can't say: -probecapture=<file stem>. Taken
-		 * from the front and the side against a mid grey wall, so a particle drawn black shows
-		 * up as black rather than as nothing. */
-		if (FString Stem; FParse::Value(*Params, TEXT("probecapture="), Stem) && !Stem.IsEmpty()) {
-			AActor* Holder = World->GetWorldSettings();
-
-			/* A wall behind the effect for each view, facing the camera */
-			UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane"));
-			UMaterialInterface* Unlit = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/EngineDebugMaterials/LevelColorationUnlitMaterial.LevelColorationUnlitMaterial"));
-			if (Plane != nullptr && Unlit != nullptr) {
-				UMaterialInstanceDynamic* Grey = UMaterialInstanceDynamic::Create(Unlit, Holder);
-				Grey->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.25f, 0.25f, 0.25f));
-
-				for (const FTransform& Placed : { FTransform(FRotator(90, 0, 0), FVector(700, 0, 100), FVector(40)), FTransform(FRotator(90, -90, 0), FVector(0, -700, 100), FVector(40)) }) {
-					UStaticMeshComponent* Wall = NewObject<UStaticMeshComponent>(Holder);
-					Wall->SetStaticMesh(Plane);
-					Wall->SetMaterial(0, Grey);
-					Wall->SetWorldTransform(Placed);
-					Wall->RegisterComponentWithWorld(World);
 				}
 			}
 
-			UTextureRenderTarget2D* Target = NewObject<UTextureRenderTarget2D>();
-			Target->RenderTargetFormat = RTF_RGBA8_SRGB;
-			Target->InitAutoFormat(1024, 768);
-			Target->UpdateResourceImmediate(true);
+			System->RequestCompile(false);
+			System->WaitForCompilationComplete(true, false);
 
-			USceneCaptureComponent2D* Capture = NewObject<USceneCaptureComponent2D>(Holder);
-			Capture->TextureTarget = Target;
-			Capture->CaptureSource = SCS_FinalColorLDR;
-			Capture->bCaptureEveryFrame = false;
-			Capture->bCaptureOnMovement = false;
-			Capture->FOVAngle = 90.0f;
-			/* Exposure held still, so the wall reads as the grey it is whatever the effect is doing */
-			Capture->PostProcessSettings.bOverride_AutoExposureMethod = true;
-			Capture->PostProcessSettings.AutoExposureMethod = AEM_Manual;
-			Capture->PostProcessSettings.bOverride_AutoExposureApplyPhysicalCameraExposure = true;
-			Capture->PostProcessSettings.AutoExposureApplyPhysicalCameraExposure = false;
-			Capture->PostProcessSettings.bOverride_AutoExposureBias = true;
-			Capture->PostProcessSettings.AutoExposureBias = 0.0f;
-			Capture->RegisterComponentWithWorld(World);
-
-			/* Everything the picture draws with, compiled before it is drawn */
+			/* A GPU emitter is only ready once its compute shader is, and those compile through the
+			 * shader compiler rather than with the scripts */
 			GShaderCompilingManager->FinishAllCompilation();
+#if !UE4_21_BELOW
 			FAssetCompilingManager::Get().FinishAllCompilation();
+#endif
 
-			/* How far away and how high the cameras stand: -probedistance=150 -probeheight=0 */
-			float Distance = 450.0f, Height = 100.0f;
-			FParse::Value(*Params, TEXT("probedistance="), Distance);
-			FParse::Value(*Params, TEXT("probeheight="), Height);
-			const TPair<const TCHAR*, FTransform> Views[] = {
-				{ TEXT("front"), FTransform(FRotator(0, 0, 0), FVector(-Distance, 0, Height)) },
-				{ TEXT("side"), FTransform(FRotator(0, -90, 0), FVector(0, Distance, Height)) },
+			/* Said emitter by emitter, since the system only says whether all of them are */
+			if (!System->IsReadyToRun()) {
+				for (const FNiagaraEmitterHandle& Handle : System->GetEmitterHandles()) {
+					if (!Handle.GetIsEnabled()) continue;
+
+					const FVersionedNiagaraEmitterData* Data = Handle.GetEmitterData();
+					UE_LOG(LogReflectImport, Warning, TEXT("  %s: ready %d"), *Handle.GetName().ToString(),
+						Data != nullptr && Data->IsReadyToRun() ? 1 : 0);
+
+					if (Data == nullptr) continue;
+
+					TArray<UNiagaraScript*> Scripts;
+					Data->GetScripts(Scripts, false);
+					for (UNiagaraScript* Script : Scripts) {
+						if (Script == nullptr) continue;
+						UE_LOG(LogReflectImport, Warning, TEXT("    %s: ready %d, vm valid %d"), *Script->GetName(),
+							Script->IsReadyToRun(Data->SimTarget) ? 1 : 0, Script->GetVMExecutableData().IsValid() ? 1 : 0);
+					}
+				}
+
+				for (UNiagaraScript* Script : { System->GetSystemSpawnScript(), System->GetSystemUpdateScript() }) {
+					if (Script == nullptr) continue;
+					UE_LOG(LogReflectImport, Warning, TEXT("  system %s: ready %d, vm valid %d"), *Script->GetName(),
+						Script->IsReadyToRun(ENiagaraSimTarget::CPUSim) ? 1 : 0, Script->GetVMExecutableData().IsValid() ? 1 : 0);
+				}
+			}
+
+			float Seconds = 2.0f;
+			FParse::Value(*Params, TEXT("probeseconds="), Seconds);
+
+			UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("ParticleProbe"));
+			FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
+			Context.SetCurrentWorld(World);
+
+			/* A world made in a commandlet is given no FX system (UWorld::CreateFXSystem), and a
+			 * Niagara component waits for one before it activates */
+			if (World->Scene != nullptr && World->Scene->GetFXSystem() == nullptr) {
+				World->FXSystem = FFXSystemInterface::Create(World->GetFeatureLevel(), World->Scene);
+				World->Scene->SetFXSystem(World->FXSystem);
+			}
+
+			ON_SCOPE_EXIT {
+				GEngine->DestroyWorldContext(World);
+				World->DestroyWorld(false);
 			};
 
-			/* Taken at -probeseconds, then at each later time in -probelater=4,6,9 */
-			TArray<float> Times { Seconds };
-			if (FString Later; FParse::Value(*Params, TEXT("probelater="), Later, false)) {
-				TArray<FString> Listed;
-				Later.ParseIntoArray(Listed, TEXT(","));
-				for (const FString& Time : Listed) Times.Add(FCString::Atof(*Time));
+			/* Needs -AllowCommandletRendering: a component isn't made at all where nothing can render */
+			/* Turned about Z, for what follows the component's rotation and what keeps the world's: -probeyaw=90 */
+			float Yaw = 0.0f;
+			FParse::Value(*Params, TEXT("probeyaw="), Yaw);
+
+			UNiagaraComponent* Component = UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, System, FVector::ZeroVector, FRotator(0.0f, Yaw, 0.0f), FVector(1.0f), false, false, ENCPoolMethod::None, false);
+			if (Component == nullptr) {
+				UE_LOG(LogReflectImport, Error, TEXT("\"%s\" could not be spawned (pass -AllowCommandletRendering)"), *Probed);
+				return 1;
 			}
 
-			float Now = Seconds;
-			for (const float Time : Times) {
-				if (Time > Now) {
-					Component->AdvanceSimulation(FMath::Max(1, FMath::RoundToInt((Time - Now) * 30.0f)), 1.0f / 30.0f);
-					Now = Time;
+			/* Nobody is looking, so nothing is close enough for scalability to keep it */
+			Component->SetAllowScalability(false);
+
+			/* User parameters the game sets as it plays, such as one an animation notify drives from a
+			 * curve: -probeuser=BurstIndex=1,BurstIndex2=1 */
+			{
+				FString Users;
+				if (FParse::Value(*Params, TEXT("probeuser="), Users, false)) {
+					TArray<FString> Pairs;
+					Users.ParseIntoArray(Pairs, TEXT(","));
+					for (const FString& Pair : Pairs) {
+						FString Name, Value;
+						if (Pair.Split(TEXT("="), &Name, &Value)) Component->SetVariableFloat(FName(*Name), FCString::Atof(*Value));
+					}
+				}
+			}
+
+			Component->Activate(true);
+
+			UE_LOG(LogReflectImport, Display, TEXT("spawned: registered %d, ready to run %d, world ready %d, allowed %d, scene %d, active %d"),
+				Component->IsRegistered() ? 1 : 0, System->IsReadyToRun() ? 1 : 0, Component->IsWorldReadyToRun() ? 1 : 0,
+				FNiagaraComponentSettings::IsSystemAllowedToRun(System) ? 1 : 0, World->Scene != nullptr ? 1 : 0, Component->IsActive() ? 1 : 0);
+
+			const int32 Ticks = FMath::Max(1, FMath::RoundToInt(Seconds * 30.0f));
+			Component->AdvanceSimulation(Ticks, 1.0f / 30.0f);
+
+			FNiagaraSystemInstanceControllerPtr Controller = Component->GetSystemInstanceController();
+			FNiagaraSystemInstance* Instance = Controller.IsValid() ? Controller->GetSystemInstance_Unsafe() : nullptr;
+			if (Instance == nullptr) {
+				UE_LOG(LogReflectImport, Error, TEXT("\"%s\" has no running instance after %.2fs (not ready to run?)"), *Probed, Seconds);
+				return 1;
+			}
+
+			UE_LOG(LogReflectImport, Display, TEXT("particle probe of \"%s\" after %.2fs"), *Probed, Seconds);
+
+			for (const TSharedRef<FNiagaraEmitterInstance, ESPMode::ThreadSafe>& Emitter : Instance->GetEmitters()) {
+				const FNiagaraDataSet& Data = Emitter->GetData();
+				const FNiagaraDataBuffer* Buffer = Data.GetCurrentData();
+				const bool bCPU = Data.GetSimTarget() == ENiagaraSimTarget::CPUSim;
+				const int32 Count = Buffer != nullptr && bCPU ? Buffer->GetNumInstances() : Emitter->GetNumParticles();
+
+				UE_LOG(LogReflectImport, Display, TEXT("  %s: %d particle(s), %s"),
+					*Emitter->GetEmitterHandle().GetName().ToString(), Count, bCPU ? TEXT("CPU") : TEXT("GPU, not read"));
+
+				if (!bCPU || Buffer == nullptr || Count == 0) continue;
+
+				const TArray<FNiagaraVariableBase>& Variables = Data.GetVariables();
+				const TArray<FNiagaraVariableLayoutInfo>& Layouts = Data.GetVariableLayouts();
+
+				for (int32 Index = 0; Index < Variables.Num() && Index < Layouts.Num(); ++Index) {
+					const FNiagaraVariableLayoutInfo& Layout = Layouts[Index];
+					const int32 Components = Layout.GetNumFloatComponents();
+					if (Components == 0 || Components > 4) continue;
+
+					TArray<FString> Parts;
+					for (int32 Component_ = 0; Component_ < Components; ++Component_) {
+						double Sum = 0;
+						float Least = TNumericLimits<float>::Max();
+						float Most = TNumericLimits<float>::Lowest();
+						for (int32 Particle = 0; Particle < Count; ++Particle) {
+							const float Value = *Buffer->GetInstancePtrFloat(Layout.GetFloatComponentStart() + Component_, Particle);
+							Sum += Value;
+							Least = FMath::Min(Least, Value);
+							Most = FMath::Max(Most, Value);
+						}
+						Parts.Add(FString::Printf(TEXT("%.3g [%.3g..%.3g]"), Sum / Count, Least, Most));
+					}
+
+					UE_LOG(LogReflectImport, Display, TEXT("    %s = %s"), *Variables[Index].GetName().ToString(), *FString::Join(Parts, TEXT(", ")));
+				}
+			}
+
+			/* And a picture of it, for what the numbers can't say: -probecapture=<file stem>. Taken
+			 * from the front and the side against a mid grey wall, so a particle drawn black shows
+			 * up as black rather than as nothing. */
+			{
+				FString Stem;
+				if (FParse::Value(*Params, TEXT("probecapture="), Stem) && !Stem.IsEmpty()) {
+					AActor* Holder = World->GetWorldSettings();
+
+					/* A wall behind the effect for each view, facing the camera */
+					UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane"));
+					UMaterialInterface* Unlit = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/EngineDebugMaterials/LevelColorationUnlitMaterial.LevelColorationUnlitMaterial"));
+					if (Plane != nullptr && Unlit != nullptr) {
+						UMaterialInstanceDynamic* Grey = UMaterialInstanceDynamic::Create(Unlit, Holder);
+						Grey->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.25f, 0.25f, 0.25f));
+
+						for (const FTransform& Placed : { FTransform(FRotator(90, 0, 0), FVector(700, 0, 100), FVector(40)), FTransform(FRotator(90, -90, 0), FVector(0, -700, 100), FVector(40)) }) {
+							UStaticMeshComponent* Wall = NewObject<UStaticMeshComponent>(Holder);
+							Wall->SetStaticMesh(Plane);
+							Wall->SetMaterial(0, Grey);
+							Wall->SetWorldTransform(Placed);
+							Wall->RegisterComponentWithWorld(World);
+						}
+					}
+
+					UTextureRenderTarget2D* Target = NewObject<UTextureRenderTarget2D>();
+					Target->RenderTargetFormat = RTF_RGBA8_SRGB;
+					Target->InitAutoFormat(1024, 768);
+					Target->UpdateResourceImmediate(true);
+
+					USceneCaptureComponent2D* Capture = NewObject<USceneCaptureComponent2D>(Holder);
+					Capture->TextureTarget = Target;
+					Capture->CaptureSource = SCS_FinalColorLDR;
+					Capture->bCaptureEveryFrame = false;
+					Capture->bCaptureOnMovement = false;
+					Capture->FOVAngle = 90.0f;
+					/* Exposure held still, so the wall reads as the grey it is whatever the effect is doing */
+					Capture->PostProcessSettings.bOverride_AutoExposureMethod = true;
+					Capture->PostProcessSettings.AutoExposureMethod = AEM_Manual;
+					Capture->PostProcessSettings.bOverride_AutoExposureApplyPhysicalCameraExposure = true;
+					Capture->PostProcessSettings.AutoExposureApplyPhysicalCameraExposure = false;
+					Capture->PostProcessSettings.bOverride_AutoExposureBias = true;
+					Capture->PostProcessSettings.AutoExposureBias = 0.0f;
+					Capture->RegisterComponentWithWorld(World);
+
+					/* Everything the picture draws with, compiled before it is drawn */
 					GShaderCompilingManager->FinishAllCompilation();
-				}
+#if !UE4_21_BELOW
+					FAssetCompilingManager::Get().FinishAllCompilation();
+#endif
 
-				for (const TPair<const TCHAR*, FTransform>& View : Views) {
-					Capture->SetWorldTransform(View.Value);
-					Capture->CaptureScene();
-					FlushRenderingCommands();
+					/* How far away and how high the cameras stand: -probedistance=150 -probeheight=0 */
+					float Distance = 450.0f, Height = 100.0f;
+					FParse::Value(*Params, TEXT("probedistance="), Distance);
+					FParse::Value(*Params, TEXT("probeheight="), Height);
+					const TPair<const TCHAR*, FTransform> Views[] = {
+						{ TEXT("front"), FTransform(FRotator(0, 0, 0), FVector(-Distance, 0, Height)) },
+						{ TEXT("side"), FTransform(FRotator(0, -90, 0), FVector(0, Distance, Height)) },
+					};
 
-					TArray<FColor> Pixels;
-					if (!Target->GameThread_GetRenderTargetResource()->ReadPixels(Pixels) || Pixels.Num() == 0) {
-						UE_LOG(LogReflectImport, Error, TEXT("the %s capture came back empty"), View.Key);
-						continue;
+					/* Taken at -probeseconds, then at each later time in -probelater=4,6,9 */
+					TArray<float> Times { Seconds };
+					{
+						FString Later;
+						if (FParse::Value(*Params, TEXT("probelater="), Later, false)) {
+							TArray<FString> Listed;
+							Later.ParseIntoArray(Listed, TEXT(","));
+							for (const FString& Time : Listed) Times.Add(FCString::Atof(*Time));
+						}
 					}
-					for (FColor& Pixel : Pixels) Pixel.A = 255;
 
-					TArray64<uint8> Png;
-					FImageUtils::PNGCompressImageArray(Target->SizeX, Target->SizeY, TArrayView64<const FColor>(Pixels.GetData(), Pixels.Num()), Png);
-					const FString File = FString::Printf(TEXT("%s_%gs_%s.png"), *Stem, Now, View.Key);
-					if (FFileHelper::SaveArrayToFile(Png, *File)) {
-						UE_LOG(LogReflectImport, Display, TEXT("captured %s"), *File);
+					float Now = Seconds;
+					for (const float Time : Times) {
+						if (Time > Now) {
+							Component->AdvanceSimulation(FMath::Max(1, FMath::RoundToInt((Time - Now) * 30.0f)), 1.0f / 30.0f);
+							Now = Time;
+							GShaderCompilingManager->FinishAllCompilation();
+						}
+
+						for (const TPair<const TCHAR*, FTransform>& View : Views) {
+							Capture->SetWorldTransform(View.Value);
+							Capture->CaptureScene();
+							FlushRenderingCommands();
+
+							TArray<FColor> Pixels;
+							if (!Target->GameThread_GetRenderTargetResource()->ReadPixels(Pixels) || Pixels.Num() == 0) {
+								UE_LOG(LogReflectImport, Error, TEXT("the %s capture came back empty"), View.Key);
+								continue;
+							}
+							for (FColor& Pixel : Pixels) Pixel.A = 255;
+
+							TArray64<uint8> Png;
+							FImageUtils::PNGCompressImageArray(Target->SizeX, Target->SizeY, TArrayView64<const FColor>(Pixels.GetData(), Pixels.Num()), Png);
+							const FString File = FString::Printf(TEXT("%s_%gs_%s.png"), *Stem, Now, View.Key);
+							if (FFileHelper::SaveArrayToFile(Png, *File)) {
+								UE_LOG(LogReflectImport, Display, TEXT("captured %s"), *File);
+							}
+						}
 					}
 				}
 			}
-		}
 
-		return 0;
+			return 0;
+		}
 	}
 
-	if (int32 Checked = 0; RunMetaSoundCheck(Params, Checked)) return Checked;
-	if (int32 Checked = 0; RunReferenceCheck(Params, Checked)) return Checked;
-	if (int32 Checked = 0; RunAnimProbe(Params, Checked)) return Checked;
+	{
+		int32 Checked = 0;
+		if (RunMetaSoundCheck(Params, Checked)) return Checked;
+	}
+	{
+		int32 Checked = 0;
+		if (RunReferenceCheck(Params, Checked)) return Checked;
+	}
+	{
+		int32 Checked = 0;
+		if (RunAnimProbe(Params, Checked)) return Checked;
+	}
 
 	/* Compiles a Niagara system already in the project and says what the compile said, without
 	 * importing or saving anything: -compilecheck=/Mount/Path/System */
-	if (FString Checked; FParse::Value(*Params, TEXT("compilecheck="), Checked) && !Checked.IsEmpty()) {
-		if (!Checked.Contains(TEXT("."))) {
-			Checked += TEXT(".") + FPackageName::GetShortName(Checked);
+	{
+		FString Checked;
+		if (FParse::Value(*Params, TEXT("compilecheck="), Checked) && !Checked.IsEmpty()) {
+			if (!Checked.Contains(TEXT("."))) {
+				Checked += TEXT(".") + FPackageName::GetShortName(Checked);
+			}
+
+			UNiagaraSystem* System = LoadObject<UNiagaraSystem>(nullptr, *Checked);
+
+			if (System == nullptr) {
+				UE_LOG(LogReflectImport, Error, TEXT("there is no Niagara system at \"%s\""), *Checked);
+
+				return 1;
+			}
+
+			System->RequestCompile(true);
+			ReportNiagaraCompile(System);
+
+			return 0;
 		}
-
-		UNiagaraSystem* System = LoadObject<UNiagaraSystem>(nullptr, *Checked);
-
-		if (System == nullptr) {
-			UE_LOG(LogReflectImport, Error, TEXT("there is no Niagara system at \"%s\""), *Checked);
-
-			return 1;
-		}
-
-		System->RequestCompile(true);
-		ReportNiagaraCompile(System);
-
-		return 0;
 	}
 
 	FString Path;
@@ -721,19 +772,22 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 	/* Nothing is created or saved outside this package path. Checked before anything is fetched
 	 * against where the asset asked for lands, so a redirect that doesn't take turns the run down
 	 * rather than writing over the project's own copy. */
-	if (FString Under; FParse::Value(*Params, TEXT("onlyunder="), Under) && !Under.IsEmpty()) {
-		FAssetUtilities::OnlyUnder = Under;
+	{
+		FString Under;
+		if (FParse::Value(*Params, TEXT("onlyunder="), Under) && !Under.IsEmpty()) {
+			FAssetUtilities::OnlyUnder = Under;
 
-		const FString ObjectPath = ObjectPathFor(Path);
-		const FString Lands = FRRedirects::Preview(FPackageName::ObjectPathToPackageName(ObjectPath)).Path;
+			const FString ObjectPath = ObjectPathFor(Path);
+			const FString Lands = FRRedirects::Preview(FPackageName::ObjectPathToPackageName(ObjectPath)).Path;
 
-		if (ObjectPath.IsEmpty() || !FAssetUtilities::IsAllowedDestination(Lands)) {
-			UE_LOG(LogReflectImport, Error, TEXT("\"%s\" would land at \"%s\", which is not under %s: not importing"), *Path, *Lands, *Under);
+			if (ObjectPath.IsEmpty() || !FAssetUtilities::IsAllowedDestination(Lands)) {
+				UE_LOG(LogReflectImport, Error, TEXT("\"%s\" would land at \"%s\", which is not under %s: not importing"), *Path, *Lands, *Under);
 
-			return 1;
+				return 1;
+			}
+
+			UE_LOG(LogReflectImport, Display, TEXT("\"%s\" lands at \"%s\", under %s"), *Path, *Lands, *Under);
 		}
-
-		UE_LOG(LogReflectImport, Display, TEXT("\"%s\" lands at \"%s\", under %s"), *Path, *Lands, *Under);
 	}
 
 	GSavedThisImport.Reset();
@@ -756,10 +810,13 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 
 	/* A profile Mirror has mounted but is not showing, named by its file id. Every request this run makes is
 	 * pinned to it, the way picking it in the profiles panel pins the editor's */
-	if (FString Pinned; FParse::Value(*Params, TEXT("build="), Pinned) && !Pinned.IsEmpty()) {
-		Cloud::Build = Pinned;
+	{
+		FString Pinned;
+		if (FParse::Value(*Params, TEXT("build="), Pinned) && !Pinned.IsEmpty()) {
+			Cloud::Build = Pinned;
 
-		UE_LOG(LogReflectImport, Display, TEXT("reading from profile %s"), *Pinned);
+			UE_LOG(LogReflectImport, Display, TEXT("reading from profile %s"), *Pinned);
+		}
 	}
 
 	/* Who the exports belong to, which every path read out of them is said in terms of.
@@ -782,37 +839,40 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 	 * changed and the change put through the same importer: an asset whose class this engine has
 	 * not got is reparented to one it has, and everything else about it is read the way it always
 	 * would be. The path is still said, since that is where what comes out is written. */
-	if (FString From; FParse::Value(*Params, TEXT("from="), From) && !From.IsEmpty()) {
-		FString Held;
+	{
+		FString From;
+		if (FParse::Value(*Params, TEXT("from="), From) && !From.IsEmpty()) {
+			FString Held;
 
-		if (!FFileHelper::LoadFileToString(Held, *From)) {
-			UE_LOG(LogReflectImport, Error, TEXT("there is nothing to read at \"%s\""), *From);
+			if (!FFileHelper::LoadFileToString(Held, *From)) {
+				UE_LOG(LogReflectImport, Error, TEXT("there is nothing to read at \"%s\""), *From);
 
-			return 1;
-		}
+				return 1;
+			}
 
-		if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Held), Response) || !Response.IsValid()) {
-			UE_LOG(LogReflectImport, Error, TEXT("\"%s\" is not something that reads as json"), *From);
+			if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Held), Response) || !Response.IsValid()) {
+				UE_LOG(LogReflectImport, Error, TEXT("\"%s\" is not something that reads as json"), *From);
 
-			return 1;
-		}
+				return 1;
+			}
 
-		UE_LOG(LogReflectImport, Display, TEXT("reading \"%s\" rather than asking the cloud"), *From);
-	} else {
-		Response = Cloud::Export::GetRawBlocking(Path);
+			UE_LOG(LogReflectImport, Display, TEXT("reading \"%s\" rather than asking the cloud"), *From);
+		} else {
+			Response = Cloud::Export::GetRawBlocking(Path);
 
-		/* A project path, which a redirect moved from the path Cloud answers to: asked for at
-		 * each path that redirects there, the way re-reflecting an asset from the Content
-		 * Browser does */
-		if (!Response.IsValid() || !Response->HasField(TEXT("exports"))) {
-			for (const FString& Source : FRRedirects::Sources(Path)) {
-				TSharedPtr<FJsonObject> Answer = Cloud::Export::GetRawBlocking(Source);
-				if (!Answer.IsValid() || !Answer->HasField(TEXT("exports"))) continue;
+			/* A project path, which a redirect moved from the path Cloud answers to: asked for at
+			 * each path that redirects there, the way re-reflecting an asset from the Content
+			 * Browser does */
+			if (!Response.IsValid() || !Response->HasField(TEXT("exports"))) {
+				for (const FString& Source : FRRedirects::Sources(Path)) {
+					TSharedPtr<FJsonObject> Answer = Cloud::Export::GetRawBlocking(Source);
+					if (!Answer.IsValid() || !Answer->HasField(TEXT("exports"))) continue;
 
-				UE_LOG(LogReflectImport, Display, TEXT("\"%s\" is read from \"%s\", the path the game keeps it at"), *Path, *Source);
-				Path = Source;
-				Response = MoveTemp(Answer);
-				break;
+					UE_LOG(LogReflectImport, Display, TEXT("\"%s\" is read from \"%s\", the path the game keeps it at"), *Path, *Source);
+					Path = Source;
+					Response = MoveTemp(Answer);
+					break;
+				}
 			}
 		}
 	}
@@ -829,13 +889,16 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 
 	/* What came back, kept where it was asked for, since what the cloud gave is the only thing the
 	 * result is worth checking against */
-	if (FString Dump; FParse::Value(*Params, TEXT("json="), Dump) && !Dump.IsEmpty()) {
-		FString Written;
+	{
+		FString Dump;
+		if (FParse::Value(*Params, TEXT("json="), Dump) && !Dump.IsEmpty()) {
+			FString Written;
 
-		const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Written);
+			const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Written);
 
-		if (FJsonSerializer::Serialize(Response.ToSharedRef(), Writer) && FFileHelper::SaveStringToFile(Written, *Dump)) {
-			UE_LOG(LogReflectImport, Display, TEXT("what the cloud gave back was kept at \"%s\""), *Dump);
+			if (FJsonSerializer::Serialize(Response.ToSharedRef(), Writer) && FFileHelper::SaveStringToFile(Written, *Dump)) {
+				UE_LOG(LogReflectImport, Display, TEXT("what the cloud gave back was kept at \"%s\""), *Dump);
+			}
 		}
 	}
 
@@ -861,18 +924,21 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 
 	/* No package import builds a texture: one is only ever made as the reference of something else.
 	 * Asked for on its own, it is fetched the way that reference would fetch it */
-	if (const TSharedPtr<FJsonObject> First = Exports.Num() > 0 ? Exports[0]->AsObject() : nullptr; First.IsValid() && FTextureTypes::IsSupported(First->GetStringField(TEXT("Type")))) {
-		UTexture* Texture = nullptr;
+	{
+		const TSharedPtr<FJsonObject> First = Exports.Num() > 0 ? Exports[0]->AsObject() : nullptr;
+		if (First.IsValid() && FTextureTypes::IsSupported(First->GetStringField(TEXT("Type")))) {
+			UTexture* Texture = nullptr;
 
-		if (!FTextureImport::FromResponse(Response, ObjectPathFor(Path), Path, Texture) || Texture == nullptr) {
-			UE_LOG(LogReflectImport, Error, TEXT("nothing was made from \"%s\""), *Path);
+			if (!FTextureImport::FromResponse(Response, ObjectPathFor(Path), Path, Texture) || Texture == nullptr) {
+				UE_LOG(LogReflectImport, Error, TEXT("nothing was made from \"%s\""), *Path);
 
-			return 1;
+				return 1;
+			}
+
+			SaveDirtyPackages();
+
+			return 0;
 		}
-
-		SaveDirtyPackages();
-
-		return 0;
 	}
 
 	IImporter* Importer = nullptr;
@@ -989,3 +1055,5 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 
 	return 0;
 }
+
+#endif

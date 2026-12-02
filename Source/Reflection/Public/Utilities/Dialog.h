@@ -32,7 +32,7 @@ inline void SpawnPrompt(const FString& Title, const FString& Text) {
 	FMessageDialog::Open(EAppMsgType::Ok, DialogMessage);
 }
 
-inline auto SpawnYesNoPrompt = [](const FString& Title, const FString& Text, const TFunction<void(bool)>& OnResponse) {
+inline void SpawnYesNoPrompt(const FString& Title, const FString& Text, const TFunction<void(bool)>& OnResponse) {
 	const FText DialogTitle = FText::FromString(Title);
 	const FText DialogMessage = FText::FromString(Text);
 
@@ -43,7 +43,7 @@ inline auto SpawnYesNoPrompt = [](const FString& Title, const FString& Text, con
 #endif
 
 	OnResponse(Response == EAppReturnType::Yes);
-};
+}
 
 /* Asks the user for some text, seeded with whatever is already in InOutText.
  *

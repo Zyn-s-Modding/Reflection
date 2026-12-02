@@ -101,8 +101,11 @@ bool IUserDefinedStructImporter::Import() {
         if (!Held.IsValid() || !Held->HasTypedField<EJson::Array>(TEXT("ChildProperties"))) continue;
 
         for (const TSharedPtr<FJsonValue>& Property : Held->GetArrayField(TEXT("ChildProperties"))) {
-            if (const TSharedPtr<FJsonObject> Described = Property->AsObject(); Described.IsValid()) {
-                Members.Add(Described);
+            {
+            	const TSharedPtr<FJsonObject> Described = Property->AsObject();
+            	if (Described.IsValid()) {
+	                Members.Add(Described);
+	            }
             }
         }
 
@@ -324,7 +327,11 @@ void IUserDefinedStructImporter::ApplyDefaultValues(UUserDefinedStruct* UserDefi
 
         /* Get the default value as a string */
         FString ExportedValue;
+#if UE4_21_BELOW
+        if (FBlueprintEditorUtils::PropertyValueToString(Property, DefaultInstance.GetStructMemory(), ExportedValue)) {
+#else
         if (FBlueprintEditorUtils::PropertyValueToString(Property, DefaultInstance.GetStructMemory(), ExportedValue, UserDefinedStruct)) {
+#endif
             Variable.DefaultValue = MoveTemp(ExportedValue);
         }
     }

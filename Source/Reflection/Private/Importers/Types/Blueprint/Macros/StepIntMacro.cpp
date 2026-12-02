@@ -53,8 +53,11 @@ struct FStepIntMacro : FMacroPattern {
 		Out.Inputs.Add(TEXT("Value"), Operands[0]);
 
 		/* What the step is written back into is the caller's variable, wired to Value, not something the macro keeps */
-		if (const FString Passed = WrittenTo(Statements[At + 2]); !Passed.IsEmpty()) {
-			Out.ByReference.Add(Passed);
+		{
+			const FString Passed = WrittenTo(Statements[At + 2]);
+			if (!Passed.IsEmpty()) {
+				Out.ByReference.Add(Passed);
+			}
 		}
 
 		/* Every read of the local afterwards is a read of what the macro hands out */

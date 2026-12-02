@@ -84,10 +84,13 @@ namespace {
 	FString NameOf(const TSharedPtr<FJsonObject>& Curve) {
 		FString DisplayName;
 
-		if (const TSharedPtr<FJsonObject>* Name = nullptr; Curve->TryGetObjectField(TEXT("Name"), Name)) {
-			(*Name)->TryGetStringField(TEXT("DisplayName"), DisplayName);
-		} else {
-			Curve->TryGetStringField(TEXT("CurveName"), DisplayName);
+		{
+			const TSharedPtr<FJsonObject>* Name = nullptr;
+			if (Curve->TryGetObjectField(TEXT("Name"), Name)) {
+				(*Name)->TryGetStringField(TEXT("DisplayName"), DisplayName);
+			} else {
+				Curve->TryGetStringField(TEXT("CurveName"), DisplayName);
+			}
 		}
 
 		return DisplayName;
@@ -214,20 +217,26 @@ bool FReflectionLegacyCurves::Rewrite(TArray<TSharedPtr<FJsonValue>>& FloatCurve
 			}
 		}
 
-		if (const TSharedPtr<FJsonObject>* Float = nullptr; Rows[Row]->TryGetObjectField(TEXT("FloatCurve"), Float)) {
-			if (const TArray<TSharedPtr<FJsonValue>>* Keys = nullptr; (*Float)->TryGetArrayField(TEXT("Keys"), Keys)) {
-				for (const TSharedPtr<FJsonValue>& KeyValue : *Keys) {
-					const TSharedPtr<FJsonObject> Key = KeyValue.IsValid() ? KeyValue->AsObject() : nullptr;
+		{
+			const TSharedPtr<FJsonObject>* Float = nullptr;
+			if (Rows[Row]->TryGetObjectField(TEXT("FloatCurve"), Float)) {
+				{
+					const TArray<TSharedPtr<FJsonValue>>* Keys = nullptr;
+					if ((*Float)->TryGetArrayField(TEXT("Keys"), Keys)) {
+						for (const TSharedPtr<FJsonValue>& KeyValue : *Keys) {
+							const TSharedPtr<FJsonObject> Key = KeyValue.IsValid() ? KeyValue->AsObject() : nullptr;
 
-					double Time = 0.0;
-					double Value = 0.0;
+							double Time = 0.0;
+							double Value = 0.0;
 
-					if (!Key.IsValid() || !Key->TryGetNumberField(TEXT("Time"), Time)) continue;
+							if (!Key.IsValid() || !Key->TryGetNumberField(TEXT("Time"), Time)) continue;
 
-					Key->TryGetNumberField(TEXT("Value"), Value);
+							Key->TryGetNumberField(TEXT("Value"), Value);
 
-					Keyed[Row].Add(MakeTuple(Time, Value));
-					Moments.Add(Time);
+							Keyed[Row].Add(MakeTuple(Time, Value));
+							Moments.Add(Time);
+						}
+					}
 				}
 			}
 		}

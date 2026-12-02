@@ -4,6 +4,7 @@
 
 #include "AssetToolsModule.h"
 #include "IAssetTools.h"
+#include "Runtime/Launch/Resources/Version.h"
 
 #include "Engine/EngineUtilities.h"
 #include "Engine/Log.h"
@@ -22,12 +23,20 @@ namespace {
 	/* Asking for the export alone gets json describing a wave. The audio only gets written out
 	 * when the request says to save it, and the reply names the file that was written. */
 	bool DownloadAudioFile(const FString& FetchPath, FString& OutSavePath) {
-		const TSharedPtr<FJsonObject> Response = Cloud::Export::GetRawBlocking(FetchPath, {
+		TMap<FString, FString> Parameters = {
 			{
 				"save",
 				"true"
 			}
-		});
+		};
+
+		/* UE4's sound factory reads wav and nothing else (Ogg import arrived in UE5), so the wave
+		 * is asked for already decoded */
+#if ENGINE_MAJOR_VERSION == 4
+		Parameters.Add(TEXT("audio_format"), TEXT("wav"));
+#endif
+
+		const TSharedPtr<FJsonObject> Response = Cloud::Export::GetRawBlocking(FetchPath, Parameters);
 
 		if (Response == nullptr) {
 			return false;
@@ -60,15 +69,15 @@ namespace {
 }
 
 bool ISoundWaveImporter::Import() {
-	/* Waves are what the sound groups act on, and a project missing them is worth saying once */
-	ISoundGraph::NotifySoundGroupsUnconfigured();
-
 	const FString Destination = GetPackage()->GetPathName();
 	FString FetchPath;
 	if (!GetAssetExport()->TryGetStringField(TEXT("Package"), FetchPath) || FetchPath.IsEmpty()) {
 		FetchPath = Destination;
 		FRRedirects::Reverse(FetchPath);
 	}
+
+	/* Waves are what the sound groups act on, and a project missing the game's is worth saying */
+	ISoundGraph::NotifySoundGroupsUnconfigured(FetchPath);
 
 	FString SavePath;
 

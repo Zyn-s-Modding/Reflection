@@ -12,7 +12,7 @@
 #if UE4_25_BELOW
 #include "AssetData.h"
 #else
-#include "AssetRegistry/AssetData.h"
+#include "Engine/Compatibility.h" /* the asset registry, from wherever this engine keeps it */
 #endif
 #include "Engine/SkeletalMesh.h"
 #include "Rendering/SkeletalMeshModel.h"

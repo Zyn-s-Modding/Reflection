@@ -1,6 +1,10 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Modules/Cloud/MirrorBridge.h"
+#include "Engine/Compatibility.h" /* engine version macros */
+#if UE4_21_BELOW
+#include "Misc/OutputDeviceHelper.h"
+#endif
 
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
@@ -219,7 +223,11 @@ namespace MirrorBridgeImpl {
 			Object->SetNumberField(TEXT("seq"), static_cast<double>(Line.Sequence));
 			Object->SetNumberField(TEXT("time"), Line.Time);
 			Object->SetStringField(TEXT("category"), Line.Category);
+#if UE4_21_BELOW
+			Object->SetStringField(TEXT("verbosity"), FOutputDeviceHelper::VerbosityToString(Line.Verbosity));
+#else
 			Object->SetStringField(TEXT("verbosity"), ToString(Line.Verbosity));
+#endif
 			Object->SetStringField(TEXT("text"), Line.Text);
 
 			Values.Add(MakeShared<FJsonValueObject>(Object));
@@ -381,16 +389,19 @@ namespace MirrorBridgeImpl {
 				FString Lands = Direct;
 				TArray<TSharedPtr<FJsonValue>> By;
 
-				if (FString Destination; FAssetUtilities::TryGetEngineContentDestination(Path, Destination)) {
-					Lands = Destination;
-					By.Add(MakeShared<FJsonValueString>(TEXT("Redirect Engine Content")));
-				} else {
-					const FRRedirectPreview Preview = FRRedirects::Preview(Direct);
+				{
+					FString Destination;
+					if (FAssetUtilities::TryGetEngineContentDestination(Path, Destination)) {
+						Lands = Destination;
+						By.Add(MakeShared<FJsonValueString>(TEXT("Redirect Engine Content")));
+					} else {
+						const FRRedirectPreview Preview = FRRedirects::Preview(Direct);
 
-					if (Preview.Moved()) Lands = Preview.Path;
+						if (Preview.Moved()) Lands = Preview.Path;
 
-					for (const FName& Name : Preview.By) {
-						By.Add(MakeShared<FJsonValueString>(Name.ToString()));
+						for (const FName& Name : Preview.By) {
+							By.Add(MakeShared<FJsonValueString>(Name.ToString()));
+						}
 					}
 				}
 

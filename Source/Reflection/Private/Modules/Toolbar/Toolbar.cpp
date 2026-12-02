@@ -316,6 +316,204 @@ void UReflectionToolbar::BuildToolsSubMenu(UToolMenu* Menu) {
 }
 #endif
 
+#if UE4_25_BELOW
+/* Before 4.26 the Content Browser's menus are not tool menus: they are built fresh on each right
+ * click, and the module asks its extender delegates what to add. Same entries as the tool menu
+ * version above, other plumbing. */
+namespace ReflectionUE4ContextMenu {
+	static FDelegateHandle AssetExtenderHandle;
+	static FDelegateHandle PathExtenderHandle;
+
+	static FSlateIcon Icon() {
+		return FSlateIcon(FReflectionStyle::Get().GetStyleSetName(), "Toolbar.Icon");
+	}
+
+	static bool CanReflect() {
+		return Cloud::Status::IsOpened();
+	}
+
+	static void ReflectAssets(TArray<FAssetData> SelectedAssets) {
+		/* Cancelled, which is the reader saying they are done waiting */
+		if (!Cloud::EnsureMetadataBlocking()) {
+			return;
+		}
+
+		FImportIssues::Begin();
+
+		/* One at a time, so a miss does not take the rest of the selection with it */
+		for (const FAssetData& AssetData : SelectedAssets) {
+			const FString ObjectPath = GetAssetObjectPath(AssetData);
+			if (ObjectPath.IsEmpty()) continue;
+
+			TToolImportFromPath::Import(ObjectPath);
+		}
+
+		FImportIssues::Finish();
+	}
+
+	static void BuildToolsSubMenu(FMenuBuilder& MenuBuilder, TArray<FAssetData> SelectedAssets) {
+		TSet<FName> Classes;
+
+		for (const FAssetData& AssetData : SelectedAssets) {
+			if (AssetData.IsValid()) Classes.Add(GetAssetDataClass(AssetData));
+		}
+
+		TArray<TSelectedAssetsBase*> Tools;
+
+		for (const TPair<FName, FToolInstanceDelegate>& Registration : GetToolRegistry()) {
+			TSelectedAssetsBase* Tool = Registration.Value();
+			if (Tool == nullptr || Tool->GetDisplayName().IsEmpty()) continue;
+
+			const FName Supported = Tool->GetSupportedClass();
+			if (!Supported.IsNone() && !Classes.Contains(Supported)) continue;
+
+			Tools.Add(Tool);
+		}
+
+		Algo::Sort(Tools, [](const TSelectedAssetsBase* A, const TSelectedAssetsBase* B) {
+			return A->GetDisplayName().CompareTo(B->GetDisplayName()) < 0;
+		});
+
+		MenuBuilder.BeginSection(TEXT("ReflectionTools"), FText::FromString("Selected Assets"));
+
+		for (TSelectedAssetsBase* Tool : Tools) {
+			MenuBuilder.AddMenuEntry(
+				Tool->GetDisplayName(),
+				Tool->GetTooltip(),
+				Tool->GetIcon(),
+
+				FUIAction(
+					FExecuteAction::CreateLambda([Tool] {
+						Tool->Execute();
+					}),
+
+					FCanExecuteAction::CreateLambda([Tool] {
+						return Cloud::Status::IsOpened() && !Tool->IsRunning();
+					})
+				)
+			);
+		}
+
+		/* Said rather than left as an empty menu, which reads as something being broken */
+		if (Tools.Num() == 0) {
+			MenuBuilder.AddMenuEntry(
+				FText::FromString("Nothing for this asset"),
+				FText::FromString("No tool reads a part of this kind of asset."),
+				FSlateIcon(),
+				FUIAction(FExecuteAction(), FCanExecuteAction::CreateLambda([] { return false; }))
+			);
+		}
+
+		MenuBuilder.EndSection();
+	}
+
+	static void BuildAssetEntries(FMenuBuilder& MenuBuilder, TArray<FAssetData> SelectedAssets) {
+		MenuBuilder.BeginSection(GReflectionName, FText::FromString(GReflectionName.ToString()));
+
+		MenuBuilder.AddMenuEntry(
+			FText::FromString("Reflect"),
+			FText::FromString("Reflects the selected assets from Cloud, replacing what is in the project."),
+			Icon(),
+
+			FUIAction(
+				FExecuteAction::CreateStatic(&ReflectAssets, SelectedAssets),
+				FCanExecuteAction::CreateStatic(&CanReflect)
+			)
+		);
+
+		/* The tools, under the asset they read rather than behind the Cloud dropdown */
+		MenuBuilder.AddSubMenu(
+			FText::FromString("Reflect Part Of"),
+			FText::FromString("Reads one part of the selected asset out of the game's copy, leaving the rest of it as it is."),
+			FNewMenuDelegate::CreateStatic(&BuildToolsSubMenu, SelectedAssets),
+			false,
+			Icon()
+		);
+
+		MenuBuilder.EndSection();
+	}
+
+	static void BuildFolderEntries(FMenuBuilder& MenuBuilder, FString Folder) {
+		MenuBuilder.BeginSection(GReflectionName, FText::FromString(GReflectionName.ToString()));
+
+		MenuBuilder.AddMenuEntry(
+			FText::FromString("Reflect"),
+			FText::FromString("Opens Reflect Folder listing what the Cloud has under this folder."),
+			Icon(),
+
+			FUIAction(
+				/* The folder the menu was opened on, which the extender is handed directly */
+				FExecuteAction::CreateLambda([Folder] {
+					TToolImportFolder().Execute(Folder);
+				}),
+				FCanExecuteAction::CreateStatic(&CanReflect)
+			)
+		);
+
+		MenuBuilder.EndSection();
+	}
+
+	static TSharedRef<FExtender> ExtendAssetMenu(const TArray<FAssetData>& SelectedAssets) {
+		TSharedRef<FExtender> Extender = MakeShareable(new FExtender);
+
+		if (SelectedAssets.Num() > 0) {
+			Extender->AddMenuExtension(
+				"CommonAssetActions",
+				EExtensionHook::After,
+				nullptr,
+				FMenuExtensionDelegate::CreateStatic(&BuildAssetEntries, SelectedAssets)
+			);
+		}
+
+		return Extender;
+	}
+
+	static TSharedRef<FExtender> ExtendPathMenu(const TArray<FString>& SelectedPaths) {
+		TSharedRef<FExtender> Extender = MakeShareable(new FExtender);
+
+		if (SelectedPaths.Num() > 0) {
+			Extender->AddMenuExtension(
+				"PathViewFolderOptions",
+				EExtensionHook::After,
+				nullptr,
+				FMenuExtensionDelegate::CreateStatic(&BuildFolderEntries, SelectedPaths[0])
+			);
+		}
+
+		return Extender;
+	}
+}
+
+void UReflectionToolbar::RegisterUE4ContextMenus() {
+	using namespace ReflectionUE4ContextMenu;
+
+	FContentBrowserModule& ContentBrowser = FModuleManager::LoadModuleChecked<FContentBrowserModule>("ContentBrowser");
+
+	FContentBrowserMenuExtender_SelectedAssets AssetExtender = FContentBrowserMenuExtender_SelectedAssets::CreateStatic(&ExtendAssetMenu);
+	AssetExtenderHandle = AssetExtender.GetHandle();
+	ContentBrowser.GetAllAssetViewContextMenuExtenders().Add(AssetExtender);
+
+	FContentBrowserMenuExtender_SelectedPaths PathExtender = FContentBrowserMenuExtender_SelectedPaths::CreateStatic(&ExtendPathMenu);
+	PathExtenderHandle = PathExtender.GetHandle();
+	ContentBrowser.GetAllPathViewContextMenuExtenders().Add(PathExtender);
+}
+
+void UReflectionToolbar::UnregisterUE4ContextMenus() {
+	using namespace ReflectionUE4ContextMenu;
+
+	FContentBrowserModule* ContentBrowser = FModuleManager::GetModulePtr<FContentBrowserModule>("ContentBrowser");
+	if (ContentBrowser == nullptr) return;
+
+	ContentBrowser->GetAllAssetViewContextMenuExtenders().RemoveAll([](const FContentBrowserMenuExtender_SelectedAssets& Delegate) {
+		return Delegate.GetHandle() == AssetExtenderHandle;
+	});
+
+	ContentBrowser->GetAllPathViewContextMenuExtenders().RemoveAll([](const FContentBrowserMenuExtender_SelectedPaths& Delegate) {
+		return Delegate.GetHandle() == PathExtenderHandle;
+	});
+}
+#endif
+
 #if ENGINE_UE5
 void UReflectionToolbar::RegisterMainMenu() {
 	UToolMenus* ToolMenus = UToolMenus::Get();

@@ -1,8 +1,10 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Modules/Cloud/Tools/SkeletalMeshData.h"
+#include "Engine/Compatibility.h" /* engine version macros */
 
 #include "Engine/EngineUtilities.h"
+#include "Rendering/SkeletalMeshRenderData.h"
 
 #include "Dom/JsonObject.h"
 #include "Animation/AnimSequence.h"
@@ -278,12 +280,13 @@ void TSkeletalMeshData::RebuildSamplingData(USkeletalMesh* Mesh) {
 	 * the properties left (the region definitions and the per-LOD uniform sampling switch, both
 	 * carried) is built again by the engine itself, against the mesh as it now is. */
 	if (Mesh == nullptr) return;
-#if WITH_EDITOR
+#if WITH_EDITOR && UE5_1_BEYOND
+	/* Skeletal meshes only build asynchronously from 5.1 on */
 	TArray<USkinnedAsset*> Building{Mesh};
 	FSkinnedAssetCompilingManager::Get().FinishCompilation(Building);
 #endif
 	const FSkeletalMeshRenderData* Render = Mesh->GetResourceForRendering();
-	if (Render == nullptr || Render->LODRenderData.IsEmpty()) {
+	if (Render == nullptr || IsEmptyOf(Render->LODRenderData)) {
 		FImportIssues::Report(EImportIssue::Data, TEXT("Skeletal mesh sampling data could not be rebuilt"),
 			FString::Printf(TEXT("%s has no render data to build it from"), *Mesh->GetName()));
 		return;
@@ -511,19 +514,21 @@ int32 TSkeletalMeshData::ApplySkinWeightProfiles(USkeletalMesh* Mesh, const FStr
 
 			ProcessJsonArrayField(Lod, TEXT("Overrides"), [&](const TSharedPtr<FJsonObject>& Override) {
 				const int32 CookedIndex = Override->GetIntegerField(TEXT("Vertex"));
-				if (const TArray<TSharedPtr<FJsonValue>>* SourceBones = nullptr, *SourceWeights = nullptr;
-					Override->TryGetArrayField(TEXT("Bones"), SourceBones) && Override->TryGetArrayField(TEXT("Weights"), SourceWeights)) {
-					TArray<TPair<int32, float>>& Into = SourceInfluences.FindOrAdd(CookedIndex);
-					for (int32 Index = 0; Index < SourceBones->Num() && Index < SourceWeights->Num(); ++Index) {
-						const int32 NameIndex = static_cast<int32>((*SourceBones)[Index]->AsNumber());
-						const float Weight = static_cast<float>((*SourceWeights)[Index]->AsNumber());
-						if (BoneIndices.IsValidIndex(NameIndex) && BoneIndices[NameIndex] != INDEX_NONE && Weight > 0.0f) Into.Emplace(BoneIndices[NameIndex], Weight);
+				{
+					const TArray<TSharedPtr<FJsonValue>>* SourceBones = nullptr, *SourceWeights = nullptr;
+					if (Override->TryGetArrayField(TEXT("Bones"), SourceBones) && Override->TryGetArrayField(TEXT("Weights"), SourceWeights)) {
+						TArray<TPair<int32, float>>& Into = SourceInfluences.FindOrAdd(CookedIndex);
+						for (int32 Index = 0; Index < SourceBones->Num() && Index < SourceWeights->Num(); ++Index) {
+							const int32 NameIndex = static_cast<int32>((*SourceBones)[Index]->AsNumber());
+							const float Weight = static_cast<float>((*SourceWeights)[Index]->AsNumber());
+							if (BoneIndices.IsValidIndex(NameIndex) && BoneIndices[NameIndex] != INDEX_NONE && Weight > 0.0f) Into.Emplace(BoneIndices[NameIndex], Weight);
+						}
 					}
 				}
 				TArray<int32, TInlineAllocator<2>> Targets;
 				if (!bMapped) Targets.Add(CookedIndex);
 				else if (const auto* Found = LodVerticesOf.Find(CookedIndex)) Targets = *Found;
-				if (Targets.IsEmpty()) {
+				if (IsEmptyOf(Targets)) {
 					UnmatchedVertices++;
 					return;
 				}

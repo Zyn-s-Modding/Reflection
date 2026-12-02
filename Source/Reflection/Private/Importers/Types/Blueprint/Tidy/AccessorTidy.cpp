@@ -1,6 +1,7 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Blueprint/GraphTidy.h"
+#include "Engine/Compatibility.h" /* the FProperty family, on engines older than 4.25 */
 
 #include "EdGraph/EdGraph.h"
 #include "EdGraphSchema_K2.h"
@@ -64,12 +65,18 @@ namespace {
 		const FString Said = Property->GetMetaData(bWriting ? Writing : Reading);
 
 		if (!Said.IsEmpty()) {
-			if (UFunction* Named = Owner->FindFunctionByName(*Said); Fits(Named, Property, bWriting)) return Named;
+			{
+				UFunction* Named = Owner->FindFunctionByName(*Said);
+				if (Fits(Named, Property, bWriting)) return Named;
+			}
 		}
 
 		const FString Called = (bWriting ? TEXT("Set") : TEXT("Get")) + Property->GetName();
 
-		if (UFunction* Found = Owner->FindFunctionByName(*Called); Fits(Found, Property, bWriting)) return Found;
+		{
+			UFunction* Found = Owner->FindFunctionByName(*Called);
+			if (Fits(Found, Property, bWriting)) return Found;
+		}
 
 		return nullptr;
 	}

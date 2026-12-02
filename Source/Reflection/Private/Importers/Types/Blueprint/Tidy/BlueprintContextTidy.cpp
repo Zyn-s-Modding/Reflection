@@ -1,6 +1,7 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Blueprint/GraphTidy.h"
+#include "Engine/Compatibility.h" /* the FProperty family, on engines older than 4.25 */
 
 #include "EdGraph/EdGraph.h"
 #include "EdGraphSchema_K2.h"

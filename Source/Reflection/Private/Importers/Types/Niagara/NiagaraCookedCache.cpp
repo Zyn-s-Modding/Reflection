@@ -1,6 +1,11 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Niagara/NiagaraCookedCache.h"
+#include "Engine/Compatibility.h"
+
+/* Niagara as it shipped from 4.22 on; the experimental plugin before that is shaped too differently */
+#if !UE4_21_BELOW
+
 
 #include "Engine/EngineUtilities.h"
 
@@ -140,3 +145,5 @@ int32 FNiagaraCookedCache::RestoreRendererBindings(FUObjectExportContainer* Cont
 	return 0;
 #endif
 }
+
+#endif

@@ -182,8 +182,11 @@ void TToolAnimationNotifies::Process(UObject* Object, const TArray<TSharedPtr<FJ
 
 		Taking.Add(Value);
 
-		if (const FString Named = ObjectOf(Value->AsObject()); !Named.IsEmpty()) {
-			Keep.Add(Named);
+		{
+			const FString Named = ObjectOf(Value->AsObject());
+			if (!Named.IsEmpty()) {
+				Keep.Add(Named);
+			}
 		}
 	}
 

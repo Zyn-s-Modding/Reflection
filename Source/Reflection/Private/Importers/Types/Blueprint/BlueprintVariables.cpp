@@ -1,6 +1,7 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Blueprint/BlueprintVariables.h"
+#include "Engine/Compatibility.h" /* engine version macros */
 
 #include "Engine/EngineUtilities.h"
 #include "Utilities/JsonHelpers.h"
@@ -76,8 +77,8 @@ namespace {
 		 * LegacyCameraShake, so asked for by the name the export carries the type is not there at
 		 * all and the variable is dropped. A package already saved with the old name loads through
 		 * the same redirect, so following it here gives the type the engine would have used. */
-		const ECoreRedirectFlags Kind = std::is_same_v<T, UEnum> ? ECoreRedirectFlags::Type_Enum
-			: (std::is_same_v<T, UScriptStruct> ? ECoreRedirectFlags::Type_Struct : ECoreRedirectFlags::Type_Class);
+		const ECoreRedirectFlags Kind = std::is_same<T, UEnum>::value ? ECoreRedirectFlags::Type_Enum
+			: (std::is_same<T, UScriptStruct>::value ? ECoreRedirectFlags::Type_Struct : ECoreRedirectFlags::Type_Class);
 		const FCoreRedirectObjectName Redirected = FCoreRedirects::GetRedirectedName(Kind, FCoreRedirectObjectName(Name, NAME_None, NAME_None));
 
 		if (Redirected.ObjectName == Name && Redirected.PackageName.IsNone()) {
@@ -102,7 +103,12 @@ namespace {
 		if (Type == TEXT("NameProperty")) { OutCategory = UEdGraphSchema_K2::PC_Name; return true; }
 		if (Type == TEXT("StrProperty")) { OutCategory = UEdGraphSchema_K2::PC_String; return true; }
 		if (Type == TEXT("TextProperty")) { OutCategory = UEdGraphSchema_K2::PC_Text; return true; }
+#if UE4_21_BELOW
+		/* No 64 bit integer pin before 4.22: the widest a blueprint can declare is a plain int */
+		if (Type == TEXT("Int64Property")) { OutCategory = UEdGraphSchema_K2::PC_Int; return true; }
+#else
 		if (Type == TEXT("Int64Property")) { OutCategory = UEdGraphSchema_K2::PC_Int64; return true; }
+#endif
 
 		/* Blueprints only offer one signed integer and one byte below 64 bits */
 		if (Type == TEXT("IntProperty") || Type == TEXT("Int16Property") || Type == TEXT("Int8Property")
@@ -188,8 +194,11 @@ TArray<TSharedPtr<FJsonValue>> FBlueprintVariables::GetDeclared(const TSharedPtr
 	}
 
 	/* Written into the struct, which is where anything recent puts them */
-	if (const TArray<TSharedPtr<FJsonValue>>* Written; Owner->TryGetArrayField(TEXT("ChildProperties"), Written)) {
-		return *Written;
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Written;
+		if (Owner->TryGetArrayField(TEXT("ChildProperties"), Written)) {
+			return *Written;
+		}
 	}
 
 	/* Named from elsewhere in the asset, which is where anything older puts them */
@@ -235,8 +244,11 @@ TSet<FString> FBlueprintVariables::GetComponentVariables(FUObjectExportContainer
 
 		if (!Export->JsonObject->TryGetObjectField(TEXT("Properties"), Properties)) continue;
 
-		if (FString Called; (*Properties)->TryGetStringField(TEXT("InternalVariableName"), Called) && !Called.IsEmpty()) {
-			Named.Add(Called);
+		{
+			FString Called;
+			if ((*Properties)->TryGetStringField(TEXT("InternalVariableName"), Called) && !Called.IsEmpty()) {
+				Named.Add(Called);
+			}
 		}
 	}
 
@@ -256,8 +268,11 @@ TSet<FString> FBlueprintVariables::GetWidgetVariables(FUObjectExportContainer* C
 		if (!Export->JsonObject->TryGetObjectField(TEXT("Outer"), Outer) || !Outer->IsValid()) continue;
 
 		/* What it is under, which for anything in the tree is the tree */
-		if (FString Held; (*Outer)->TryGetStringField(TEXT("ObjectName"), Held) && Held.StartsWith(TEXT("WidgetTree'"))) {
-			Named.Add(Export->GetName().ToString());
+		{
+			FString Held;
+			if ((*Outer)->TryGetStringField(TEXT("ObjectName"), Held) && Held.StartsWith(TEXT("WidgetTree'"))) {
+				Named.Add(Export->GetName().ToString());
+			}
 		}
 	}
 
@@ -469,8 +484,11 @@ int32 FBlueprintVariables::Construct(UBlueprint* Blueprint, const TArray<TShared
 					/* The flag alone says a function is called when the value arrives, and the
 					 * function it names is what gets called: left at None, a client takes the value
 					 * and runs nothing */
-					if (FString Notify; (Flags & CPF_RepNotify) != 0 && Property->TryGetStringField(TEXT("RepNotifyFunc"), Notify) && !Notify.IsEmpty() && Notify != TEXT("None")) {
-						Description.RepNotifyFunc = FName(*Notify);
+					{
+						FString Notify;
+						if ((Flags & CPF_RepNotify) != 0 && Property->TryGetStringField(TEXT("RepNotifyFunc"), Notify) && !Notify.IsEmpty() && Notify != TEXT("None")) {
+							Description.RepNotifyFunc = FName(*Notify);
+						}
 					}
 
 					/* Editable on a placed actor is the absence of the flag that forbids it, so

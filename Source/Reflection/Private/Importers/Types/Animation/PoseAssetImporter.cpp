@@ -10,7 +10,7 @@
 #if UE4_25_BELOW
 #include "AssetRegistryModule.h"
 #else
-#include "AssetRegistry/AssetRegistryModule.h"
+#include "Engine/Compatibility.h" /* the asset registry, from wherever this engine keeps it */
 #endif
 
 #if ENGINE_UE5 && ENGINE_MINOR_VERSION >= 2
@@ -110,34 +110,40 @@ namespace {
 		}
 
 		/* And the curve that drives it, which is named separately and has to agree */
-		if (const TArray<TSharedPtr<FJsonValue>>* Written = nullptr; PoseContainer->TryGetArrayField(TEXT("Curves"), Written)) {
-			if (FScriptArrayHelper* Curves = ListIn(PoseAsset, TEXT("Curves"), Held)) {
-				Curves->Resize(Written->Num());
+		{
+			const TArray<TSharedPtr<FJsonValue>>* Written = nullptr;
+			if (PoseContainer->TryGetArrayField(TEXT("Curves"), Written)) {
+				if (FScriptArrayHelper* Curves = ListIn(PoseAsset, TEXT("Curves"), Held)) {
+					Curves->Resize(Written->Num());
 
-				for (int32 Index = 0; Index < Written->Num(); ++Index) {
-					const TSharedPtr<FJsonObject> One = (*Written)[Index].IsValid() && (*Written)[Index]->Type == EJson::Object ? (*Written)[Index]->AsObject() : nullptr;
+					for (int32 Index = 0; Index < Written->Num(); ++Index) {
+						const TSharedPtr<FJsonObject> One = (*Written)[Index].IsValid() && (*Written)[Index]->Type == EJson::Object ? (*Written)[Index]->AsObject() : nullptr;
 
-					if (!One.IsValid()) continue;
+						if (!One.IsValid()) continue;
 
-					FAnimCurveBase& Curve = *reinterpret_cast<FAnimCurveBase*>(Curves->GetRawPtr(Index));
+						FAnimCurveBase& Curve = *reinterpret_cast<FAnimCurveBase*>(Curves->GetRawPtr(Index));
 
-					/* Flat as CurveName since 5.3, and a Name with a display name inside it before that */
-					FString Called;
+						/* Flat as CurveName since 5.3, and a Name with a display name inside it before that */
+						FString Called;
 
-					if (!One->TryGetStringField(TEXT("CurveName"), Called)) {
-						Called = NameFrom(One->Values.FindRef(TEXT("Name")));
-					}
+						if (!One->TryGetStringField(TEXT("CurveName"), Called)) {
+							Called = NameFrom(One->Values.FindRef(TEXT("Name")));
+						}
 
-					if (!Called.IsEmpty()) {
-#if UE5_3_BEYOND
-						Curve.SetName(FName(*Called));
-#else
-						Curve.Name = Registered(Skeleton, Called);
-#endif
-					}
+						if (!Called.IsEmpty()) {
+	#if UE5_3_BEYOND
+							Curve.SetName(FName(*Called));
+	#else
+							Curve.Name = Registered(Skeleton, Called);
+	#endif
+						}
 
-					if (int32 Flags = 0; One->TryGetNumberField(TEXT("CurveTypeFlags"), Flags)) {
-						Curve.SetCurveTypeFlags(Flags);
+						{
+							int32 Flags = 0;
+							if (One->TryGetNumberField(TEXT("CurveTypeFlags"), Flags)) {
+								Curve.SetCurveTypeFlags(Flags);
+							}
+						}
 					}
 				}
 			}
@@ -201,9 +207,12 @@ bool IPoseAssetImporter::Import() {
 
 #if WITH_EDITOR
 	/* Track indices and the curve table are worked out rather than stored, and nothing has done that pass yet */
-	if (const int32 BasePose = PoseAsset->GetBasePoseIndex(); BasePose == INDEX_NONE || BasePose < PoseAsset->GetNumPoses()) {
-		/* Handed back what it already holds, since the pass itself is private and this is the way in to it */
-		PoseAsset->ConvertSpace(PoseAsset->IsValidAdditive(), BasePose);
+	{
+		const int32 BasePose = PoseAsset->GetBasePoseIndex();
+		if (BasePose == INDEX_NONE || BasePose < PoseAsset->GetNumPoses()) {
+			/* Handed back what it already holds, since the pass itself is private and this is the way in to it */
+			PoseAsset->ConvertSpace(PoseAsset->IsValidAdditive(), BasePose);
+		}
 	}
 #endif
 
@@ -414,11 +423,14 @@ void IPoseAssetImporter::ReverseCookLocalSpacePose(USkeleton* Skeleton) {
 	// A previous import may have saved the companion under the mesh's name.
 	// Keep that link until the mesh importer can move both assets safely.
 	FString LegacyName = GetAssetName();
-	if (const UAnimSequence* Source = PoseAsset->SourceAnimation; Source != nullptr
-		&& LegacyName.RemoveFromEnd(TEXT("_PoseAsset"))
-		&& Source->GetName() == LegacyName
-		&& Source->GetOutermost()->GetName() == FPackageName::GetLongPackagePath(GetPackage()->GetName()) / LegacyName) {
-		return;
+	{
+		const UAnimSequence* Source = PoseAsset->SourceAnimation;
+		if (Source != nullptr
+			&& LegacyName.RemoveFromEnd(TEXT("_PoseAsset"))
+			&& Source->GetName() == LegacyName
+			&& Source->GetOutermost()->GetName() == FPackageName::GetLongPackagePath(GetPackage()->GetName()) / LegacyName) {
+			return;
+		}
 	}
 
 	// The companion animation is generated from the pose asset. Its name is independent of the mesh.
@@ -706,9 +718,12 @@ UAnimSequence* IPoseAssetImporter::CreateAnimSequenceFromPose(USkeleton* Skeleto
 		}
 	}
 
-	if (const UObject* Existing = FindObject<UObject>(Outer, *SequenceName); Existing != nullptr && !Existing->IsA<UAnimSequence>()) {
-		FImportIssues::Report(EImportIssue::Failed, TEXT("Generated pose animation name is already taken"), Existing->GetFullName());
-		return nullptr;
+	{
+		const UObject* Existing = FindObject<UObject>(Outer, *SequenceName);
+		if (Existing != nullptr && !Existing->IsA<UAnimSequence>()) {
+			FImportIssues::Report(EImportIssue::Failed, TEXT("Generated pose animation name is already taken"), Existing->GetFullName());
+			return nullptr;
+		}
 	}
 	UAnimSequence* AnimSequence = NewObject<UAnimSequence>(Outer, FName(*SequenceName), RF_Public | RF_Standalone | RF_Transactional);
 	AnimSequence->SetSkeleton(Skeleton);
@@ -735,7 +750,12 @@ UAnimSequence* IPoseAssetImporter::CreateAnimSequenceFromPose(USkeleton* Skeleto
 	Controller.NotifyPopulated();
 	Controller.CloseBracket(false);
 #elif ENGINE_UE4
+#if UE4_21_BELOW
+	/* The frame count was a plain member before 4.22 */
+	AnimSequence->NumFrames = NumFrames;
+#else
 	AnimSequence->SetRawNumberOfFrame(NumFrames);
+#endif
 	AnimSequence->SequenceLength = NumFrames > 1 ? static_cast<float>(NumFrames - 1) / FrameRate : 1.0f;
 
 	for (int32 BoneIndex = 0; BoneIndex < BoneNames.Num(); BoneIndex++) {

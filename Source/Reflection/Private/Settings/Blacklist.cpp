@@ -38,7 +38,7 @@ namespace {
 
 		for (const TCHAR* Extension : Extensions) {
 			if (Path.EndsWith(Extension, ESearchCase::IgnoreCase)) {
-				Path.LeftChopInline(FCString::Strlen(Extension));
+				LeftChopInline(Path, FCString::Strlen(Extension));
 
 				break;
 			}
@@ -84,8 +84,8 @@ namespace {
 
 		int32 At;
 
-		if (OutObject.FindChar(TEXT(':'), At)) OutObject.LeftInline(At);
-		if (OutObject.FindChar(TEXT('.'), At)) OutObject.LeftInline(At);
+		if (OutObject.FindChar(TEXT(':'), At)) LeftInline(OutObject, At);
+		if (OutObject.FindChar(TEXT('.'), At)) LeftInline(OutObject, At);
 
 		while (OutPackage.RemoveFromEnd(TEXT("/"))) {}
 	}
@@ -128,7 +128,7 @@ namespace {
 
 			/* Without the object a folder entry could be read as one, so it never gets one */
 			int32 Dot;
-			if (Folder.FindChar(TEXT('.'), Dot)) Folder.LeftInline(Dot);
+			if (Folder.FindChar(TEXT('.'), Dot)) LeftInline(Folder, Dot);
 
 			if (!Folder.EndsWith(TEXT("/"))) Folder += TEXT("/");
 

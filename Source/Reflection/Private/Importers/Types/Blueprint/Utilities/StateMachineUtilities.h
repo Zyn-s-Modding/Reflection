@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Importers/Types/Blueprint/AnimationBlueprintImporter.h"
+#include "Engine/Compatibility.h" /* IsEmptyOf, for containers that predate IsEmpty */
 #include "Importers/Types/Blueprint/BlueprintImporter.h"
 #include "AnimationBlueprintUtilities.h"
 #include "AnimationStateGraph.h"
@@ -65,7 +66,7 @@ inline void AutoLayoutStateMachineGraph(UAnimationStateMachineGraph* StateMachin
         }
     }
     
-    while (!NodesToProcess.IsEmpty()) {
+    while (!IsEmptyOf(NodesToProcess)) {
         UAnimStateNodeBase* Current;
         NodesToProcess.Dequeue(Current);
     	
@@ -101,7 +102,7 @@ inline void AutoLayoutStateMachineGraph(UAnimationStateMachineGraph* StateMachin
             NodesToProcess.Enqueue(Lost);
             Band.Add(Lost);
 
-            while (!NodesToProcess.IsEmpty()) {
+            while (!IsEmptyOf(NodesToProcess)) {
                 UAnimStateNodeBase* Current;
                 NodesToProcess.Dequeue(Current);
 
@@ -206,7 +207,7 @@ inline void AutoLayoutStateMachineGraph(UAnimationStateMachineGraph* StateMachin
             if (!Column) continue;
 
             double Widest = 0.0;
-            for (UAnimStateNodeBase* State : *Column) Widest = FMath::Max(Widest, Sizes[State].X);
+            for (UAnimStateNodeBase* State : *Column) Widest = FMath::Max<double>(Widest, Sizes[State].X);
 
             /* Centred on the band's tallest column, so a column of one sits level with the middle */
             double Top = BandTop + (Tallest - ColumnHeight[Level]) * 0.5;
@@ -327,12 +328,18 @@ inline void CreateStateMachineGraph(
 					 * which is false, and the compiler says as much: the conduit will never be
 					 * taken. Most of them are a plain yes, and a yes is a value on the node rather
 					 * than anything drawn, which is why there was nothing to notice missing. */
-					if (const FUObjectExport* Rule = RootContainer->Find(DelegateExportName); Rule != nullptr && Rule->IsJsonValid()) {
-						if (bool bEnters; Rule->JsonObject->TryGetBoolField(TEXT("bCanEnterTransition"), bEnters)) {
-							ResultNode->Node.bCanEnterTransition = bEnters;
+					{
+						const FUObjectExport* Rule = RootContainer->Find(DelegateExportName);
+						if (Rule != nullptr && Rule->IsJsonValid()) {
+							{
+								bool bEnters;
+								if (Rule->JsonObject->TryGetBoolField(TEXT("bCanEnterTransition"), bEnters)) {
+									ResultNode->Node.bCanEnterTransition = bEnters;
 
-							if (Decides != nullptr) {
-								Decides->DefaultValue = bEnters ? TEXT("true") : TEXT("false");
+									if (Decides != nullptr) {
+										Decides->DefaultValue = bEnters ? TEXT("true") : TEXT("false");
+									}
+								}
 							}
 						}
 					}
@@ -471,11 +478,14 @@ inline void CreateStateMachineGraph(
 			 * that leaves its first state that way never leaves it at all. What the transition
 			 * itself says about it is what the rule is compared against, not what the rule is. */
 			if (DelegateExport != nullptr && DelegateExport->IsJsonValid()) {
-				if (bool bEnters; DelegateExport->JsonObject->TryGetBoolField(TEXT("bCanEnterTransition"), bEnters)) {
-					ResultStruct.bCanEnterTransition = bEnters;
+				{
+					bool bEnters;
+					if (DelegateExport->JsonObject->TryGetBoolField(TEXT("bCanEnterTransition"), bEnters)) {
+						ResultStruct.bCanEnterTransition = bEnters;
 
-					if (UEdGraphPin* Decides = TransitionResult->FindPin(TEXT("bCanEnterTransition"), EGPD_Input)) {
-						Decides->DefaultValue = bEnters ? TEXT("true") : TEXT("false");
+						if (UEdGraphPin* Decides = TransitionResult->FindPin(TEXT("bCanEnterTransition"), EGPD_Input)) {
+							Decides->DefaultValue = bEnters ? TEXT("true") : TEXT("false");
+						}
 					}
 				}
 			}

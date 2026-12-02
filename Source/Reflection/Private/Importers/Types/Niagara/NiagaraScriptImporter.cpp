@@ -1,6 +1,11 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Niagara/NiagaraScriptImporter.h"
+#include "Engine/Compatibility.h"
+
+/* Niagara as it shipped from 4.22 on; the experimental plugin before that is shaped too differently */
+#if !UE4_21_BELOW
+
 #include "Importers/Types/Niagara/NiagaraGraphs.h"
 #include "Importers/Types/Niagara/NiagaraVersions.h"
 #include "Importers/Types/Niagara/NiagaraCookedCache.h"
@@ -54,7 +59,10 @@ void INiagaraScriptImporter::Repair(UObject* Asset) const {
 bool INiagaraScriptImporter::RestoreSource(UObject* Script, FUObjectExportContainer* Container) {
 	TArray<FNiagaraVersion> Versions = FNiagaraVersions::All(Script);
 	if (Versions.Num() == 0) {
-		if (const FNiagaraVersion Version = FNiagaraVersions::Only(Script); Version.IsValid()) Versions.Add(Version);
+		{
+			const FNiagaraVersion Version = FNiagaraVersions::Only(Script);
+			if (Version.IsValid()) Versions.Add(Version);
+		}
 	}
 
 	// On engines with an unversioned script, Source lives directly on the UObject.
@@ -159,3 +167,10 @@ void INiagaraScriptImporter::Validate(UObject* Asset) const {
 		*GetAssetName(), Nodes,
 		Bare > 0 ? *FString::Printf(TEXT(", %d of them bare"), Bare) : TEXT(""));
 }
+
+#else
+/* The importer is still registered, so the type is claimed, but nothing is imported */
+bool INiagaraScriptImporter::Import() { return false; }
+void INiagaraScriptImporter::Repair(UObject*) const {}
+void INiagaraScriptImporter::Validate(UObject*) const {}
+#endif

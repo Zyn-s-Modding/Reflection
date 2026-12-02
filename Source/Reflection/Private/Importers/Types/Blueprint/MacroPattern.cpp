@@ -33,13 +33,19 @@ namespace MacroReading {
 		}
 
 		/* Spelled as the names it is reached by, the last of which is what it is called */
-		if (const TArray<TSharedPtr<FJsonValue>>* Path; Variable.JsonObject->TryGetArrayField(TEXT("Path"), Path) && Path->Num() > 0) {
-			return (*Path)[Path->Num() - 1]->AsString();
+		{
+			const TArray<TSharedPtr<FJsonValue>>* Path;
+			if (Variable.JsonObject->TryGetArrayField(TEXT("Path"), Path) && Path->Num() > 0) {
+				return (*Path)[Path->Num() - 1]->AsString();
+			}
 		}
 
 		/* Written out where it is used, which is a property that carries its own name */
-		if (FString Name; Variable.JsonObject->TryGetStringField(TEXT("Name"), Name)) {
-			return Name;
+		{
+			FString Name;
+			if (Variable.JsonObject->TryGetStringField(TEXT("Name"), Name)) {
+				return Name;
+			}
 		}
 
 		/* Pointed at the way any object is pointed at: Class'Owner:Name' */

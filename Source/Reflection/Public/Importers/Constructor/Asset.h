@@ -19,7 +19,7 @@ public:
 public:
 	/* Off, a reference to an asset the project doesn't have is left null rather than reflected.
 	 * A skeleton is still fetched: a skeletal mesh has nothing to build against without one. */
-	static inline bool bImportReferences = true;
+	static bool bImportReferences;
 
 	/* What has already been reflected during the import now running.
 	 *
@@ -27,18 +27,18 @@ public:
 	 * set to reflect anyway there is nothing to say the second ask is the same as the first. Kept
 	 * for the length of one import rather than the session, so reflecting the same asset again
 	 * later still fetches it. */
-	static inline TSet<FString> ReflectedThisRun;
+	static TSet<FString> ReflectedThisRun;
 
-	static inline int32 ImportDepth = 0;
+	static int32 ImportDepth;
 
 	/* Above nought while the properties of a graph's own objects (nodes, the graph, its script
 	 * variables) are being read: what those reference is needed for the graph to compile */
-	static inline int32 GraphDependencyDepth = 0;
+	static int32 GraphDependencyDepth;
 
 	/* A package path the run may write under, set by a commandlet's -onlyunder=. Empty, anywhere.
 	 * Creating or saving a package outside it is refused, so a run pointed at a test folder can't
 	 * write over what the project already has, whatever the redirects end up doing. */
-	static inline FString OnlyUnder;
+	static FString OnlyUnder;
 
 	static bool IsAllowedDestination(const FString& PackageName) {
 		if (OnlyUnder.IsEmpty()) return true;
@@ -55,7 +55,7 @@ public:
 	 * the same missing packages over and over. Nothing lands on disk during a run that was not
 	 * created in memory first, and creating a package takes it off this list, so a miss holds for
 	 * the length of the run. */
-	static inline TSet<FString> MissingPackagesThisRun;
+	static TSet<FString> MissingPackagesThisRun;
 
 	/* Whether a package name is known, this run, to be nowhere. Only remembered inside a run. */
 	static bool IsKnownMissing(const FString& PackageName) {

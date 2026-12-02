@@ -30,8 +30,11 @@ static FString ToFolderPath(FString Path) {
 	Path.TrimStartAndEndInline();
 	Path.ReplaceInline(TEXT("\\"), TEXT("/"));
 
-	if (FString Leaf; Path.Split(TEXT("/"), nullptr, &Leaf, ESearchCase::IgnoreCase, ESearchDir::FromEnd) && Leaf.Contains(TEXT("."))) {
-		Path.Split(TEXT("/"), &Path, nullptr, ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+	{
+		FString Leaf;
+		if (Path.Split(TEXT("/"), nullptr, &Leaf, ESearchCase::IgnoreCase, ESearchDir::FromEnd) && Leaf.Contains(TEXT("."))) {
+			Path.Split(TEXT("/"), &Path, nullptr, ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+		}
 	}
 
 	Path.RemoveFromEnd(TEXT("/"));

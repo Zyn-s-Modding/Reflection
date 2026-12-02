@@ -109,8 +109,11 @@ namespace {
 #if ENGINE_UE5
 		/* Whether the graph reads this one while it compiles rather than while it runs, which the
 		 * type carries and the value does not */
-		if (int32 Flags = 0; (*TypeDef)->TryGetNumberField(TEXT("Flags"), Flags) && Flags != 0) {
-			OutType.SetFlags(static_cast<FNiagaraTypeDefinition::FTypeFlags>(Flags));
+		{
+			int32 Flags = 0;
+			if ((*TypeDef)->TryGetNumberField(TEXT("Flags"), Flags) && Flags != 0) {
+				OutType.SetFlags(static_cast<FNiagaraTypeDefinition::FTypeFlags>(Flags));
+			}
 		}
 #endif
 

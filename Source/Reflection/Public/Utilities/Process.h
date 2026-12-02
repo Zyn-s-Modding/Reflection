@@ -3,6 +3,7 @@
 #pragma once
 
 #include "HAL/PlatformProcess.h"
+#include "Engine/Compatibility.h" /* LeftInline and friends */
 
 #if PLATFORM_MAC
 #include <libproc.h>
@@ -89,7 +90,7 @@ inline bool IsProcessRunning(const FString& ProcessName) {
 	 * carries no suffix, so asking by the Windows name never finds it. */
 	FString Name = ProcessName;
 	if (Name.EndsWith(TEXT(".exe"), ESearchCase::IgnoreCase)) {
-		Name.LeftChopInline(4);
+		LeftChopInline(Name, 4);
 	}
 
 	const int32 BufferSize = proc_listpids(PROC_ALL_PIDS, 0, nullptr, 0);

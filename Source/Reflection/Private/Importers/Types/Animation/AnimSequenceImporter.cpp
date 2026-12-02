@@ -189,7 +189,10 @@ void IAnimSequenceImporter::AssignAdditiveBase(UAnimSequence* AnimSequence, cons
 	 * itself, a difference already has what it needs. */
 	if (AnimSequence->RefPoseType != ABPT_AnimScaled && AnimSequence->RefPoseType != ABPT_AnimFrame) return;
 
-	if (const UAnimSequence* Named = AnimSequence->RefPoseSeq.Get(); Named != nullptr && Named != AnimSequence) return;
+	{
+		const UAnimSequence* Named = AnimSequence->RefPoseSeq;
+		if (Named != nullptr && Named != AnimSequence) return;
+	}
 
 	const FString BasePath = CloudBaseOf(Payload, AnimSequence->GetName());
 
@@ -1013,7 +1016,12 @@ int32 IAnimSequenceImporter::BuildTracks(UAnimSequence* AnimSequence, USkeleton*
 	Controller.NotifyPopulated();
 	Controller.CloseBracket(false);
 #elif ENGINE_UE4
+#if UE4_21_BELOW
+	/* The frame count was a plain member before 4.22 */
+	AnimSequence->NumFrames = NumFrames;
+#else
 	AnimSequence->SetRawNumberOfFrame(NumFrames);
+#endif
 	AnimSequence->SequenceLength = SequenceLength > 0.0f
 		? SequenceLength
 		: (NumFrames > 1 ? (NumFrames - 1) / 30.0f : 1.0f);

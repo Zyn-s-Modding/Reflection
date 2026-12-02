@@ -17,14 +17,14 @@
  * Anything driven by a button, a menu entry or a panel takes a callback instead. */
 class REFLECTION_API Cloud {
 public:
-	static inline FString URL = TEXT("http://localhost:1500");
+	static FString URL;
 
 	/* The profile every request is pinned to, named by its file the way Mirror names one.
 	 *
 	 * Mirror serves any profile it has mounted, not only the one its window has open, and a
 	 * request says which by naming it ahead of the path. Empty, and nothing is named, which is
 	 * Mirror answering for whatever it is showing. */
-	static inline FString Build;
+	static FString Build;
 
 	/* Status ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 public:
@@ -44,7 +44,7 @@ public:
 	};
 
 public:
-	static inline FString MetadataURL = TEXT("/api/metadata");
+	static FString MetadataURL;
 
 	static void Update(TFunction<void(bool)> OnResponse);
 
@@ -58,19 +58,19 @@ public:
 
 	/* Export Endpoints ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 public:
-	static inline FString ExportURL = TEXT("/api/export");
-	static inline FString SkinWeightsURL = TEXT("/api/export/skinweights");
-	static inline FString LodModelURL = TEXT("/api/export/lodmodel");
-	static inline FString MorphTargetsURL = TEXT("/api/export/morphtargets");
-	static inline FString StaticMeshURL = TEXT("/api/export/staticmesh");
-	static inline FString DnaURL = TEXT("/api/export/dna");
-	static inline FString ReferenceSkeletonURL = TEXT("/api/export/refskeleton");
-	static inline FString ExpressionsURL = TEXT("/api/export/expressions");
-	static inline FString FontFaceURL = TEXT("/api/export/fontface");
-	static inline FString DnaPosesURL = TEXT("/api/export/dnaposes");
-	static inline FString DnaMorphsURL = TEXT("/api/export/dnamorphs");
-	static inline FString CurveMappingURL = TEXT("/api/export/curvemapping");
-	static inline FString ReconstructedMaterialURL = TEXT("/api/export/material/reconstructed");
+	static FString ExportURL;
+	static FString SkinWeightsURL;
+	static FString LodModelURL;
+	static FString MorphTargetsURL;
+	static FString StaticMeshURL;
+	static FString DnaURL;
+	static FString ReferenceSkeletonURL;
+	static FString ExpressionsURL;
+	static FString FontFaceURL;
+	static FString DnaPosesURL;
+	static FString DnaMorphsURL;
+	static FString CurveMappingURL;
+	static FString ReconstructedMaterialURL;
 
 	class REFLECTION_API Export {
 	public:
@@ -150,7 +150,7 @@ public:
 
 	/* Folder Endpoints ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 public:
-	static inline FString FolderPathsURL = TEXT("/api/folder/paths");
+	static FString FolderPathsURL;
 
 	class REFLECTION_API Folder {
 	public:
@@ -161,7 +161,7 @@ public:
 
 	/* Builds ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 public:
-	static inline FString BuildsURL = TEXT("/api/builds");
+	static FString BuildsURL;
 
 	/* One of the profiles Mirror has, which is one game's files and the mappings to read them. */
 	struct FBuild {

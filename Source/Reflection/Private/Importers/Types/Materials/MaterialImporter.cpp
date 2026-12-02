@@ -85,17 +85,56 @@ bool IMaterialImporter::Import() {
 	Material->Expressions.Empty();
 #endif
 
+	/* Reflected again over itself: the last import's nodes are still the material's subobjects
+	 * even with the list emptied. Left there, anything naming one of them by path (the cooked
+	 * expression list does) finds it and brings it back beside the new graph. */
+	if (bReplacingLoaded) {
+		/* And its pins and parameter table still name them. A pin the new graph leaves unwired
+		 * would keep pointing at a node no longer in the material, and the material editor
+		 * goes down building the graph around it. */
+		for (int32 Property = 0; Property < MP_MAX; Property++) {
+			if (FExpressionInput* Input = Material->GetExpressionInputForProperty(static_cast<EMaterialProperty>(Property))) {
+				Input->Expression = nullptr;
+				Input->OutputIndex = 0;
+			}
+		}
+
+		Material->EditorParameters.Empty();
+
+		TArray<UObject*> Inner;
+		GetObjectsWithOuter(Material, Inner, false);
+
+		for (UObject* Object : Inner) {
+			if (UMaterialExpression* Stale = Cast<UMaterialExpression>(Object)) {
+				Stale->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional | REN_ForceNoResetLoaders);
+			}
+		}
+	}
+
 	/* Define material data from the JSON */
 	FUObjectExportContainer* ExpressionContainer = new FUObjectExportContainer();
 	TSharedPtr<FJsonObject> Props = FindMaterialData(GetAssetType(), ExpressionContainer);
 
-	if (!HasExpressionList(Props) && Cloud::Status::IsOpened()) {
+	/* A cooked material carries no expressions (5.x drops the list, 4.x keeps it with every entry
+	 * nulled), so either way the graph is asked of Mirror, which rebuilds it from the shaders */
+	if ((!HasExpressionList(Props) || HasNullExpressions(Props)) && Cloud::Status::IsOpened()) {
 		const FString Path = GetPackage()->GetPathName();
 		const TSharedPtr<FJsonObject> Reconstructed = Cloud::Export::GetReconstructedMaterialBlocking(Path);
 		const TArray<TSharedPtr<FJsonValue>>* ReconstructedExports = nullptr;
 
 		if (Reconstructed.IsValid() && Reconstructed->TryGetArrayField(TEXT("exports"), ReconstructedExports) && ReconstructedExports->Num() > 0) {
+			/* The rebuilt graph stands in for the whole expression list. A 4.x cook still keeps the
+			 * odd expression the runtime wanted (parameters, mostly), and left in they come through
+			 * a second time beside the rebuilt ones, unconnected. Mirror carries what they knew
+			 * (their GUIDs and groups) over to the nodes it makes for them. */
+			const int Superseded = GetContainer()->RemoveExportsOfTypeStartingWith(TEXT("MaterialExpression"));
+
+			if (Superseded > 0) {
+				UE_LOG(LogReflection, Verbose, TEXT("Dropped %d cooked expression(s) from %s in favour of the rebuilt graph"), Superseded, *Path);
+			}
+
 			GetContainer()->Append(*ReconstructedExports);
+			bUsedReconstruction = true;
 
 			delete ExpressionContainer;
 			ExpressionContainer = new FUObjectExportContainer();
@@ -279,8 +318,21 @@ bool IMaterialImporter::Import() {
 		}
 	}
 
-	/* Deserialize any properties */
-	GetObjectSerializer()->DeserializeObjectProperties(GetAssetData(), Material);
+	/* Deserialize any properties.
+	 *
+	 * A 4.x cooked material keeps its expression list on the material itself, nulled but for the odd
+	 * survivor. Once the graph has been rebuilt that list is the cooked one, not ours: applied here it
+	 * would put the survivors back into the material beside the rebuilt nodes. */
+	TSharedPtr<FJsonObject> AssetProperties = GetAssetData();
+
+	if (bUsedReconstruction && AssetProperties.IsValid()) {
+		AssetProperties = MakeShareable(new FJsonObject(*AssetProperties));
+		AssetProperties->RemoveField(TEXT("Expressions"));
+		AssetProperties->RemoveField(TEXT("ExpressionCollection"));
+		AssetProperties->RemoveField(TEXT("EditorComments"));
+	}
+
+	GetObjectSerializer()->DeserializeObjectProperties(AssetProperties, Material);
 
 #if ENGINE_UE5
 	/* Update Cached Expression Data */
@@ -306,7 +358,45 @@ bool IMaterialImporter::Import() {
 		PositionalExpression = EditorOnlyData->EmissiveColor.Expression;
 	}
 
-	if (PositionalExpression) {
+	/* Neither wired (a rebuilt graph leaves both empty where they were only defaults): whichever
+	 * wired node sits furthest right, so the result lands beside the graph and not wherever it was */
+	if (!PositionalExpression) {
+		for (int32 Property = 0; Property < MP_MAX; Property++) {
+			const FExpressionInput* Input = Material->GetExpressionInputForProperty(static_cast<EMaterialProperty>(Property));
+			UMaterialExpression* Wired = Input ? Input->Expression : nullptr;
+
+			if (Wired && (!PositionalExpression || Wired->MaterialExpressionEditorX > PositionalExpression->MaterialExpressionEditorX)) {
+				PositionalExpression = Wired;
+			}
+		}
+	}
+
+	if (bUsedReconstruction) {
+		/* Mirror lays a rebuilt graph out in columns running left from zero, and what feeds Base
+		 * Color is not always in the rightmost one: a texture read by both Base Color and a Multiply
+		 * on Specular sits a column further out. Measured from it, the result lands on top of that
+		 * column. So it goes right of the rightmost node, level with the topmost one wired to it. */
+		int32 Right = MIN_int32;
+		int32 Top = MAX_int32;
+
+#if UE5_1_BEYOND
+		for (UMaterialExpression* Expression : Material->GetExpressions()) {
+#else
+		for (UMaterialExpression* Expression : Material->Expressions) {
+#endif
+			if (Expression) Right = FMath::Max(Right, Expression->MaterialExpressionEditorX);
+		}
+
+		for (int32 Property = 0; Property < MP_MAX; Property++) {
+			const FExpressionInput* Input = Material->GetExpressionInputForProperty(static_cast<EMaterialProperty>(Property));
+			if (Input && Input->Expression) Top = FMath::Min(Top, Input->Expression->MaterialExpressionEditorY);
+		}
+
+		if (Right != MIN_int32) {
+			Material->EditorX = Right + 300;
+			Material->EditorY = Top != MAX_int32 ? Top : 0;
+		}
+	} else if (PositionalExpression) {
 		Material->EditorX = PositionalExpression->MaterialExpressionEditorX + PositionalExpression->GetWidth() * 2.5;
 		Material->EditorY = PositionalExpression->MaterialExpressionEditorY;
 	}

@@ -218,11 +218,14 @@ struct FLoadAssetTidy final : FGraphTidy {
 			Loads->CreateNewGuid();
 
 			/* Given back the guid the game's one had, so what it calls back is named what it was */
-			if (FGuid Was; NamedAfter(Laid->GetFunctionName(), Was)) {
-				Loads->NodeGuid = Was;
-			} else {
-				UE_LOG(LogReflectionTidyLoadAsset, Warning, TEXT("\"%s\" loads something whose callback \"%s\" says no node it was named after, so it calls back one of its own"),
-					*Graph->GetName(), *Laid->GetFunctionName().ToString());
+			{
+				FGuid Was;
+				if (NamedAfter(Laid->GetFunctionName(), Was)) {
+					Loads->NodeGuid = Was;
+				} else {
+					UE_LOG(LogReflectionTidyLoadAsset, Warning, TEXT("\"%s\" loads something whose callback \"%s\" says no node it was named after, so it calls back one of its own"),
+						*Graph->GetName(), *Laid->GetFunctionName().ToString());
+				}
 			}
 
 			Loads->PostPlacedNewNode();

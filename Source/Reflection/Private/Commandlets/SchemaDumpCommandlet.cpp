@@ -1,6 +1,7 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "SchemaDumpCommandlet.h"
+#include "Engine/Compatibility.h" /* the FProperty family, on engines older than 4.25 */
 
 #include "Misc/FileHelper.h"
 #include "Serialization/JsonSerializer.h"

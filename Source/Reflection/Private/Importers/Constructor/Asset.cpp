@@ -12,6 +12,7 @@
 #include "Curves/CurveLinearColor.h"
 #include "Engine/TextureLightProfile.h"
 #include "Sound/SoundNode.h"
+#include "Sound/SoundWave.h"
 #include "Engine/SubsurfaceProfile.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Settings/ReflectionSettings.h"
@@ -125,8 +126,13 @@ static void EnsurePluginMounted(const FString& PluginName, const FString& Destin
 		return;
 	}
 
-	if (Plugin->CanContainContent() && !FPackageName::MountPointExists(TEXT("/") + PluginName + TEXT("/")) && FAssetUtilities::IsAllowedDestination(Destination)) {
+	if (Plugin->CanContainContent() && !PackageMountPointExists(TEXT("/") + PluginName + TEXT("/")) && FAssetUtilities::IsAllowedDestination(Destination)) {
+#if UE4_21_BELOW
+		/* A plugin can only be mounted on demand from 4.22 on */
+		const bool bMounted = false;
+#else
 		const bool bMounted = IPluginManager::Get().MountExplicitlyLoadedPlugin(PluginName);
+#endif
 
 		UE_LOG(LogReflection, Display, TEXT("plugin \"%s\" was there but not mounted, %s"), *PluginName, bMounted ? TEXT("and is now") : TEXT("and would not mount"));
 	}
@@ -546,3 +552,11 @@ bool FAssetUtilities::ConstructAsset(const FString& Path, const FString& RealPat
 bool FAssetUtilities::Fast_Construct_TypeTexture(const TSharedPtr<FJsonObject>& JsonExport, const FString& Path, const FString& Type, TArray<uint8> Data, UTexture*& OutTexture) {
 	return FTextureImport::FromExport(JsonExport, Path, Type, Data, OutTexture);
 }
+
+/* Static data, kept out of the header so it builds as C++14 */
+bool FAssetUtilities::bImportReferences = true;
+TSet<FString> FAssetUtilities::ReflectedThisRun;
+int32 FAssetUtilities::ImportDepth = 0;
+int32 FAssetUtilities::GraphDependencyDepth = 0;
+FString FAssetUtilities::OnlyUnder;
+TSet<FString> FAssetUtilities::MissingPackagesThisRun;

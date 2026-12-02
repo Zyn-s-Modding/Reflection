@@ -1,6 +1,7 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Blueprint/GraphLayout.h"
+#include "Engine/Compatibility.h" /* engine version macros */
 
 #include "AnimGraphNode_Base.h"
 #include "EdGraph/EdGraph.h"
@@ -75,7 +76,14 @@ namespace {
 		const FName Category = Pin->PinType.PinCategory;
 
 		if (Category == UEdGraphSchema_K2::PC_Boolean) return 22.0;
+#if ENGINE_UE5
 		if (Category == UEdGraphSchema_K2::PC_Int || Category == UEdGraphSchema_K2::PC_Int64 || Category == UEdGraphSchema_K2::PC_Real) return 60.0;
+#elif UE4_21_BELOW
+		/* A float is its own category before 5.0, and there is no int64 pin before 4.22 */
+		if (Category == UEdGraphSchema_K2::PC_Int || Category == UEdGraphSchema_K2::PC_Float) return 60.0;
+#else
+		if (Category == UEdGraphSchema_K2::PC_Int || Category == UEdGraphSchema_K2::PC_Int64 || Category == UEdGraphSchema_K2::PC_Float) return 60.0;
+#endif
 
 		if (Category == UEdGraphSchema_K2::PC_Byte || Category == UEdGraphSchema_K2::PC_Enum) {
 			return Pin->PinType.PinSubCategoryObject.IsValid() ? 120.0 : 60.0;
@@ -584,7 +592,10 @@ namespace {
 				if (!CanFeed(Feeder)) continue;
 
 				/* Wanted further back by something else it feeds, and put there instead */
-				if (const int32* Steps = Depth.Find(Feeder); Steps != nullptr && *Steps != Here + 1) continue;
+				{
+					const int32* Steps = Depth.Find(Feeder);
+					if (Steps != nullptr && *Steps != Here + 1) continue;
+				}
 
 				Claimed.Add(Feeder);
 
@@ -723,10 +734,13 @@ namespace {
 		if (!bShelved) {
 			bShelved = true;
 
-			if (FArea All; BoundsOf(Everything, All)) {
-				ShelfLeft = All.L;
-				ShelfTop = All.B + Spacing::Runs;
-				ShelfWidth = FMath::Max(Spacing::Shelf, All.R - All.L);
+			{
+				FArea All;
+				if (BoundsOf(Everything, All)) {
+					ShelfLeft = All.L;
+					ShelfTop = All.B + Spacing::Runs;
+					ShelfWidth = FMath::Max(Spacing::Shelf, All.R - All.L);
+				}
 			}
 
 			ShelfX = ShelfLeft;
@@ -899,11 +913,17 @@ void RelayoutBlueprintGraphs(UBlueprint* Blueprint) {
 		TSet<UEdGraphNode*> Kept;
 
 		for (const TWeakObjectPtr<UEdGraphNode>& Way : One.Value.Ways) {
-			if (UEdGraphNode* Node = Way.Get(); Node != nullptr && Graph->Nodes.Contains(Node)) Ways.Add(Node);
+			{
+				UEdGraphNode* Node = Way.Get();
+				if (Node != nullptr && Graph->Nodes.Contains(Node)) Ways.Add(Node);
+			}
 		}
 
 		for (const TWeakObjectPtr<UEdGraphNode>& Held : One.Value.Kept) {
-			if (UEdGraphNode* Node = Held.Get(); Node != nullptr && Graph->Nodes.Contains(Node)) Kept.Add(Node);
+			{
+				UEdGraphNode* Node = Held.Get();
+				if (Node != nullptr && Graph->Nodes.Contains(Node)) Kept.Add(Node);
+			}
 		}
 
 		FLayout(Graph, Kept).Arrange(Ways);

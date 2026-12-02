@@ -101,10 +101,13 @@ FUObjectExport* FWidgetTreeSource::Borrow(FUObjectExportContainer* Container, co
 
 			const TSharedPtr<FJsonObject> Export = Value->AsObject();
 
-			if (FString Type; Export->TryGetStringField(TEXT("Type"), Type) && Wanted.Contains(Type)) {
-				InstancePath = FullPathOf(Export);
+			{
+				FString Type;
+				if (Export->TryGetStringField(TEXT("Type"), Type) && Wanted.Contains(Type)) {
+					InstancePath = FullPathOf(Export);
 
-				break;
+					break;
+				}
 			}
 		}
 

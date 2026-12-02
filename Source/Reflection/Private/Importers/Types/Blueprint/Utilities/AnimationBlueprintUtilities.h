@@ -15,8 +15,11 @@ inline FStructProperty* GetNodeStructProperty(const UAnimGraphNode_Base* Node) {
 	if (!Node) return nullptr;
 
 	for (TFieldIterator<FStructProperty> It(Node->GetClass()); It; ++It) {
-		if (FStructProperty* StructProp = *It; StructProp->Struct && StructProp->Struct->IsChildOf(FAnimNode_Base::StaticStruct())) {
-			return StructProp;
+		{
+			FStructProperty* StructProp = *It;
+			if (StructProp->Struct && StructProp->Struct->IsChildOf(FAnimNode_Base::StaticStruct())) {
+				return StructProp;
+			}
 		}
 	}
 
@@ -411,12 +414,15 @@ inline void HandlePropertyBinding(FUObjectExport* NodeExport, const TArray<TShar
 					 * frame and nothing drawn to show it. */
 					bool bTurned = false;
 
-					if (FString Doing; CopyRecordAsObject->TryGetStringField(TEXT("PostCopyOperation"), Doing) && !Doing.EndsWith(TEXT("::None"))) {
-						if (Doing.EndsWith(TEXT("::LogicalNegateBool"))) {
-							bTurned = true;
-						} else {
-							UE_LOG(LogReflection, Warning, TEXT("\"%s\" hands \"%s\" to %s as %s, which nothing here draws"),
-								*AnimBlueprint->GetName(), *SourcePropertyName, *PinName, *Doing);
+					{
+						FString Doing;
+						if (CopyRecordAsObject->TryGetStringField(TEXT("PostCopyOperation"), Doing) && !Doing.EndsWith(TEXT("::None"))) {
+							if (Doing.EndsWith(TEXT("::LogicalNegateBool"))) {
+								bTurned = true;
+							} else {
+								UE_LOG(LogReflection, Warning, TEXT("\"%s\" hands \"%s\" to %s as %s, which nothing here draws"),
+									*AnimBlueprint->GetName(), *SourcePropertyName, *PinName, *Doing);
+							}
 						}
 					}
 

@@ -1,6 +1,12 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Niagara/NiagaraVersions.h"
+#include "Engine/Compatibility.h"
+
+/* Niagara as it shipped from 4.22 on; the experimental plugin before that is shaped too differently */
+#if !UE4_21_BELOW
+
+#include "Engine/Compatibility.h" /* the FProperty family, on engines older than 4.25 */
 
 #include "UObject/UnrealType.h"
 
@@ -203,3 +209,5 @@ int32 FNiagaraVersions::SetObjects(const FNiagaraVersion& Version, const TCHAR* 
 
 	return Added;
 }
+
+#endif

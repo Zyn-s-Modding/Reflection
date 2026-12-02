@@ -98,6 +98,44 @@ int32 IAnimationBlueprintImporter::ConstructBlendOptions() {
 	return Said;
 }
 
+#if UE4_21_BELOW
+/* 4.22 is where an anim blueprint learned to name its parent and a class to answer which node a
+ * property index is. Before it the parent is the blueprint behind the parent class, and the node is
+ * looked up the other way round, from the map of nodes to their indices, up the class chain. */
+namespace {
+	UAnimBlueprint* ParentAnimBlueprintOf(const UAnimBlueprint* AnimBlueprint) {
+		return AnimBlueprint != nullptr && AnimBlueprint->ParentClass != nullptr ? Cast<UAnimBlueprint>(UBlueprint::GetBlueprintFromClass(AnimBlueprint->ParentClass)) : nullptr;
+	}
+
+	int32 NodePropertyCountOf(UAnimBlueprintGeneratedClass* Class) {
+		return Class->GetAnimBlueprintDebugData().NodePropertyToIndexMap.Num();
+	}
+
+	const UEdGraphNode* VisualNodeFromNodePropertyIndex(UAnimBlueprintGeneratedClass* Class, const int32 Index) {
+		for (UClass* At = Class; At != nullptr; At = At->GetSuperClass()) {
+			UAnimBlueprintGeneratedClass* Built = Cast<UAnimBlueprintGeneratedClass>(At);
+			if (Built == nullptr) continue;
+
+			for (const TPair<TWeakObjectPtr<const UAnimGraphNode_Base>, int32>& Pair : Built->GetAnimBlueprintDebugData().NodePropertyToIndexMap) {
+				if (Pair.Value == Index && Pair.Key.IsValid()) return Pair.Key.Get();
+			}
+		}
+
+		return nullptr;
+	}
+}
+#endif
+
+/* Whether a node runs another graph or a layer of one, and so grows its pose pins from it. Both
+ * came in 4.24, as the renamed sub instance node. */
+static bool IsLinkedAnimGraphNode(const UEdGraphNode* Node) {
+#if UE4_23_BELOW
+	return false;
+#else
+	return Node->IsA<UAnimGraphNode_LinkedAnimGraphBase>();
+#endif
+}
+
 int32 IAnimationBlueprintImporter::ConstructParentAssetOverrides() {
 	UAnimBlueprintGeneratedClass* Class = Cast<UAnimBlueprintGeneratedClass>(AnimBlueprint->GeneratedClass);
 
@@ -110,14 +148,25 @@ int32 IAnimationBlueprintImporter::ConstructParentAssetOverrides() {
 
 	if (Properties.Num() == 0) return 0;
 
-	if (UAnimBlueprint* Parent = UAnimBlueprint::GetParentAnimBlueprint(AnimBlueprint); Parent != nullptr) {
-		UAnimBlueprintGeneratedClass* Built = Cast<UAnimBlueprintGeneratedClass>(Parent->GeneratedClass);
+	{
+#if UE4_21_BELOW
+		UAnimBlueprint* Parent = ParentAnimBlueprintOf(AnimBlueprint);
+#else
+		UAnimBlueprint* Parent = UAnimBlueprint::GetParentAnimBlueprint(AnimBlueprint);
+#endif
+		if (Parent != nullptr) {
+			UAnimBlueprintGeneratedClass* Built = Cast<UAnimBlueprintGeneratedClass>(Parent->GeneratedClass);
 
-		/* Loaded off disk the parent knows which node each of its properties is, and not the other
-		 * way round: what says so is written while it compiles and never saved. So it is built once
-		 * here, which is what the editor does anyway the moment anybody opens the child. */
-		if (Built == nullptr || Built->GetAnimBlueprintDebugData().NodePropertyIndexToNodeMap.Num() == 0) {
-			CompileBlueprintGuarded(Parent, EBlueprintCompileOptions::SkipGarbageCollection);
+			/* Loaded off disk the parent knows which node each of its properties is, and not the other
+			 * way round: what says so is written while it compiles and never saved. So it is built once
+			 * here, which is what the editor does anyway the moment anybody opens the child. */
+#if UE4_21_BELOW
+			if (Built == nullptr || NodePropertyCountOf(Built) == 0) {
+#else
+			if (Built == nullptr || Built->GetAnimBlueprintDebugData().NodePropertyIndexToNodeMap.Num() == 0) {
+#endif
+				CompileBlueprintGuarded(Parent, EBlueprintCompileOptions::SkipGarbageCollection);
+			}
 		}
 	}
 
@@ -170,7 +219,11 @@ int32 IAnimationBlueprintImporter::ConstructParentAssetOverrides() {
 
 		if (Said == nullptr || !(*Said).IsValid() || (*Said)->IsNull()) continue;
 
+#if UE4_21_BELOW
+		const UAnimGraphNode_Base* Drawn = Cast<UAnimGraphNode_Base>(VisualNodeFromNodePropertyIndex(Class, *At));
+#else
 		const UAnimGraphNode_Base* Drawn = Cast<UAnimGraphNode_Base>(Class->GetVisualNodeFromNodePropertyIndex(*At, EPropertySearchMode::Hierarchy));
+#endif
 
 		if (Drawn == nullptr) {
 			FImportIssues::Report(
@@ -317,10 +370,16 @@ bool IAnimationBlueprintImporter::Import() {
 			const TSharedRef<FJsonObject> Sparse = MakeShared<FJsonObject>();
 			const TSharedRef<FJsonObject> Shaped = MakeShared<FJsonObject>(**Library);
 
-			if (const TSharedPtr<FJsonObject>* Batch = nullptr; !Shaped->HasField(TEXT("CopyBatchArray")) && Shaped->TryGetObjectField(TEXT("CopyBatches"), Batch)) {
-				Shaped->SetArrayField(TEXT("CopyBatchArray"), { MakeShared<FJsonValueObject>(*Batch) });
-			} else if (const TArray<TSharedPtr<FJsonValue>>* Batches = nullptr; !Shaped->HasField(TEXT("CopyBatchArray")) && Shaped->TryGetArrayField(TEXT("CopyBatches"), Batches)) {
-				Shaped->SetArrayField(TEXT("CopyBatchArray"), *Batches);
+			{
+				const TSharedPtr<FJsonObject>* Batch = nullptr;
+				if (!Shaped->HasField(TEXT("CopyBatchArray")) && Shaped->TryGetObjectField(TEXT("CopyBatches"), Batch)) {
+					Shaped->SetArrayField(TEXT("CopyBatchArray"), { MakeShared<FJsonValueObject>(*Batch) });
+				} else {
+					const TArray<TSharedPtr<FJsonValue>>* Batches = nullptr;
+					if (!Shaped->HasField(TEXT("CopyBatchArray")) && Shaped->TryGetArrayField(TEXT("CopyBatches"), Batches)) {
+						Shaped->SetArrayField(TEXT("CopyBatchArray"), *Batches);
+					}
+				}
 			}
 
 			const TSharedRef<FJsonObject> Extension = MakeShared<FJsonObject>();
@@ -352,8 +411,11 @@ bool IAnimationBlueprintImporter::Import() {
 	 * The folded values that change at run time are kept in one of the class's own properties
 	 * rather than on any node, so the filter takes it out along with everything else that is not a
 	 * node and it is the only place the far end of a hand-over can be looked up. */
-	if (const TSharedPtr<FJsonObject>* Held = nullptr; RootAnimNodeProperties->TryGetObjectField(TEXT("__AnimBlueprintMutables"), Held)) {
-		AnimMutables = *Held;
+	{
+		const TSharedPtr<FJsonObject>* Held = nullptr;
+		if (RootAnimNodeProperties->TryGetObjectField(TEXT("__AnimBlueprintMutables"), Held)) {
+			AnimMutables = *Held;
+		}
 	}
 
 	/* Array of sync group names cached to use at later points of importing */
@@ -440,8 +502,11 @@ bool IAnimationBlueprintImporter::Import() {
 	 * animation graph is built and the layers have nowhere to go by then. */
 	Blueprint = AnimBlueprint;
 
-	if (const int32 Answered = ConstructInterfaces(); Answered > 0) {
-		UE_LOG(LogReflection, Display, TEXT("%d interface(s) answered for"), Answered);
+	{
+		const int32 Answered = ConstructInterfaces();
+		if (Answered > 0) {
+			UE_LOG(LogReflection, Display, TEXT("%d interface(s) answered for"), Answered);
+		}
 	}
 
 	/* Which graph each of them belongs to.
@@ -707,8 +772,11 @@ bool IAnimationBlueprintImporter::Import() {
 			UE_LOG(LogReflection, Display, TEXT("\"%s\" is built on another animation blueprint, so the graph it had been given was taken back out"), *GetAssetName());
 		}
 
-		if (const int32 Plays = ConstructParentAssetOverrides(); Plays > 0) {
-			UE_LOG(LogReflection, Display, TEXT("%d of the parent's node(s) play something of \"%s\"'s own"), Plays, *GetAssetName());
+		{
+			const int32 Plays = ConstructParentAssetOverrides();
+			if (Plays > 0) {
+				UE_LOG(LogReflection, Display, TEXT("%d of the parent's node(s) play something of \"%s\"'s own"), Plays, *GetAssetName());
+			}
 		}
 
 		Blueprint = AnimBlueprint;
@@ -754,10 +822,13 @@ bool IAnimationBlueprintImporter::Import() {
 	}
 
 	/* Anything no graph claimed is the animation graph's own */
-	if (const TSharedPtr<FJsonObject>* Main = Made.Find(FString()); Main != nullptr && Main->IsValid()) {
-		CreateGraph(*Main, AnimGraph, RootAnimNodeContainer);
-	} else {
-		CreateGraph(RootGraphAnimProperties, AnimGraph, RootAnimNodeContainer);
+	{
+		const TSharedPtr<FJsonObject>* Main = Made.Find(FString());
+		if (Main != nullptr && Main->IsValid()) {
+			CreateGraph(*Main, AnimGraph, RootAnimNodeContainer);
+		} else {
+			CreateGraph(RootGraphAnimProperties, AnimGraph, RootAnimNodeContainer);
+		}
 	}
 
 	SettleOutputPose(AnimGraph);
@@ -833,8 +904,11 @@ bool IAnimationBlueprintImporter::Import() {
 	 * Said after the rest, since the graphs it is said over are the ones an interface brought in.
 	 * The cook only keeps it where it was changed from what a graph starts with, so a graph with
 	 * nothing said about it is one nobody touched. */
-	if (const int32 Blended = ConstructBlendOptions(); Blended > 0) {
-		UE_LOG(LogReflection, Display, TEXT("%d graph(s) blend the way they were set to"), Blended);
+	{
+		const int32 Blended = ConstructBlendOptions();
+		if (Blended > 0) {
+			UE_LOG(LogReflection, Display, TEXT("%d graph(s) blend the way they were set to"), Blended);
+		}
 	}
 
 	/* Opened on whatever mesh the folder keeps, since the cook drops what it was previewed on */
@@ -865,8 +939,13 @@ UAnimBlueprint* IAnimationBlueprintImporter::CreateAnimBlueprint(UClass* ParentC
 		/* A layer interface cooked without a skeleton is a template, the way UAnimBlueprintFactory
 		 * makes one: otherwise it is refused at compile for having no skeleton, and a layer node
 		 * that runs one of its layers finds no signature to make its pose pins from. */
-		if (UAnimBlueprint* Animation = Cast<UAnimBlueprint>(Made); Animation != nullptr && BlueprintType == BPTYPE_Interface && Animation->TargetSkeleton == nullptr) {
-			Animation->bIsTemplate = true;
+		{
+			UAnimBlueprint* Animation = Cast<UAnimBlueprint>(Made);
+#if !UE4_21_BELOW
+			if (Animation != nullptr && BlueprintType == BPTYPE_Interface && Animation->TargetSkeleton == nullptr) {
+				Animation->bIsTemplate = true;
+			}
+#endif
 		}
 
 		/* Said of the base, which only takes what was made. An animation blueprint is made here,
@@ -901,8 +980,11 @@ void IAnimationBlueprintImporter::ReadFolded(const TSharedPtr<FJsonObject>& Node
 
 			const UAnimGraphNode_Base* Says = Cast<UAnimGraphNode_Base>(Class->GetDefaultObject());
 
-			if (const FStructProperty* Inside = GetNodeStructProperty(Says); Inside != nullptr && Inside->Struct != nullptr) {
-				Kinds.Add(Key, Inside->Struct->GetName());
+			{
+				const FStructProperty* Inside = GetNodeStructProperty(Says);
+				if (Inside != nullptr && Inside->Struct != nullptr) {
+					Kinds.Add(Key, Inside->Struct->GetName());
+				}
 			}
 		}
 	};
@@ -968,8 +1050,11 @@ void IAnimationBlueprintImporter::ReadFolded(const TSharedPtr<FJsonObject>& Node
 		/* Spelled as a reference to the class, of which only the last part is the struct's name */
 		FString Kind = One.GetString(TEXT("Key"));
 
-		if (FString Rest; Kind.Split(TEXT("."), nullptr, &Rest, ESearchCase::IgnoreCase, ESearchDir::FromEnd)) {
-			Kind = Rest;
+		{
+			FString Rest;
+			if (Kind.Split(TEXT("."), nullptr, &Rest, ESearchCase::IgnoreCase, ESearchDir::FromEnd)) {
+				Kind = Rest;
+			}
 		}
 
 		Kind.RemoveFromEnd(TEXT("'"));
@@ -1015,8 +1100,11 @@ void IAnimationBlueprintImporter::ReadFolded(const TSharedPtr<FJsonObject>& Node
 
 		const UAnimGraphNode_Base* Says = Cast<UAnimGraphNode_Base>(Class->GetDefaultObject());
 
-		if (const FStructProperty* Inside = GetNodeStructProperty(Says); Inside != nullptr && Inside->Struct != nullptr) {
-			Kinds.Add(Key, Inside->Struct->GetName());
+		{
+			const FStructProperty* Inside = GetNodeStructProperty(Says);
+			if (Inside != nullptr && Inside->Struct != nullptr) {
+				Kinds.Add(Key, Inside->Struct->GetName());
+			}
 		}
 	}
 
@@ -1068,28 +1156,31 @@ void IAnimationBlueprintImporter::Unfold(const TSharedPtr<FJsonObject>& Nodes, c
 			 * that used it, so a reference pose that is additive reads "EAnimGroupRole::AlwaysFollower",
 			 * which its own enum has never heard of, and is left as the default instead. The number
 			 * is what was kept, so it is said again in the enum of the property reading it. */
-			if (FString Said; Value.IsValid() && Value->TryGetString(Said) && Said.Contains(TEXT("::"))) {
-				const UScriptStruct* Holder = FindFirstObject<UScriptStruct>(**Kind, EFindFirstObjectOptions::NativeFirst);
-				const FProperty* Reading = Holder != nullptr ? Holder->FindPropertyByName(FName(*One.Key)) : nullptr;
+			{
+				FString Said;
+				if (Value.IsValid() && Value->TryGetString(Said) && Said.Contains(TEXT("::"))) {
+					const UScriptStruct* Holder = FindFirstObject<UScriptStruct>(**Kind, EFindFirstObjectOptions::NativeFirst);
+					const FProperty* Reading = Holder != nullptr ? Holder->FindPropertyByName(FName(*One.Key)) : nullptr;
 
-				const UEnum* Wants = nullptr;
+					const UEnum* Wants = nullptr;
 
-				if (const FByteProperty* AsByte = CastField<FByteProperty>(Reading)) {
-					Wants = AsByte->Enum;
-				} else if (const FEnumProperty* AsEnum = CastField<FEnumProperty>(Reading)) {
-					Wants = AsEnum->GetEnum();
-				}
+					if (const FByteProperty* AsByte = CastField<FByteProperty>(Reading)) {
+						Wants = AsByte->Enum;
+					} else if (const FEnumProperty* AsEnum = CastField<FEnumProperty>(Reading)) {
+						Wants = AsEnum->GetEnum();
+					}
 
-				FString Owner;
+					FString Owner;
 
-				Said.Split(TEXT("::"), &Owner, nullptr);
+					Said.Split(TEXT("::"), &Owner, nullptr);
 
-				if (Wants != nullptr && Owner != Wants->GetName()) {
-					if (const UEnum* Has = FindFirstObject<UEnum>(*Owner, EFindFirstObjectOptions::NativeFirst)) {
-						const int64 Number = Has->GetValueByNameString(Said);
+					if (Wants != nullptr && Owner != Wants->GetName()) {
+						if (const UEnum* Has = FindFirstObject<UEnum>(*Owner, EFindFirstObjectOptions::NativeFirst)) {
+							const int64 Number = Has->GetValueByNameString(Said);
 
-						if (Number != INDEX_NONE && Wants->IsValidEnumValue(Number)) {
-							Value = MakeShared<FJsonValueString>(Wants->GetNameByValue(Number).ToString());
+							if (Number != INDEX_NONE && Wants->IsValidEnumValue(Number)) {
+								Value = MakeShared<FJsonValueString>(Wants->GetNameByValue(Number).ToString());
+							}
 						}
 					}
 				}
@@ -1109,13 +1200,16 @@ void IAnimationBlueprintImporter::Unfold(const TSharedPtr<FJsonObject>& Nodes, c
 			FString Called = One.Key;
 
 			if (Called == TEXT("Group")) {
-				if (const UScriptStruct* Holder = FindFirstObject<UScriptStruct>(**Kind, EFindFirstObjectOptions::NativeFirst); Holder != nullptr) {
-					const FProperty* Old = Holder->FindPropertyByName(TEXT("Group"));
+				{
+					const UScriptStruct* Holder = FindFirstObject<UScriptStruct>(**Kind, EFindFirstObjectOptions::NativeFirst);
+					if (Holder != nullptr) {
+						const FProperty* Old = Holder->FindPropertyByName(TEXT("Group"));
 
-					const bool bMoved = Old == nullptr || Old->HasAnyPropertyFlags(CPF_Deprecated) || Old->GetName().EndsWith(TEXT("_DEPRECATED"));
+						const bool bMoved = Old == nullptr || Old->HasAnyPropertyFlags(CPF_Deprecated) || Old->GetName().EndsWith(TEXT("_DEPRECATED"));
 
-					if (bMoved && Holder->FindPropertyByName(TEXT("LayerGroup")) != nullptr) {
-						Called = TEXT("LayerGroup");
+						if (bMoved && Holder->FindPropertyByName(TEXT("LayerGroup")) != nullptr) {
+							Called = TEXT("LayerGroup");
+						}
 					}
 				}
 			}
@@ -1267,29 +1361,38 @@ void IAnimationBlueprintImporter::ReadBindings(const TSharedPtr<FJsonObject>& No
 
 			Whose.Add(Index, Which);
 
-			if (FString Done; Says->TryGetStringField(TEXT("PostCopyOperation"), Done)) Doing.Add(Index, Done);
+			{
+				FString Done;
+				if (Says->TryGetStringField(TEXT("PostCopyOperation"), Done)) Doing.Add(Index, Done);
+			}
 		}
 	}
 
-	if (const TSharedPtr<FJsonObject>* Base = nullptr; SerializedSparseClassData->TryGetObjectField(TEXT("AnimBlueprintExtension_Base"), Base)) {
-		const TArray<TSharedPtr<FJsonValue>>* Handlers = nullptr;
+	{
+		const TSharedPtr<FJsonObject>* Base = nullptr;
+		if (SerializedSparseClassData->TryGetObjectField(TEXT("AnimBlueprintExtension_Base"), Base)) {
+			const TArray<TSharedPtr<FJsonValue>>* Handlers = nullptr;
 
-		if ((*Base)->TryGetArrayField(TEXT("ExposedValueHandlers"), Handlers)) {
-			for (int32 Which = 0; Which < Handlers->Num(); ++Which) {
-				const TArray<TSharedPtr<FJsonValue>>* Records = nullptr;
+			if ((*Base)->TryGetArrayField(TEXT("ExposedValueHandlers"), Handlers)) {
+				for (int32 Which = 0; Which < Handlers->Num(); ++Which) {
+					const TArray<TSharedPtr<FJsonValue>>* Records = nullptr;
 
-				if (!(*Handlers)[Which]->AsObject()->TryGetArrayField(TEXT("CopyRecords"), Records)) continue;
+					if (!(*Handlers)[Which]->AsObject()->TryGetArrayField(TEXT("CopyRecords"), Records)) continue;
 
-				for (const TSharedPtr<FJsonValue>& Record : *Records) {
-					const TSharedPtr<FJsonObject> Says = Record->AsObject();
+					for (const TSharedPtr<FJsonValue>& Record : *Records) {
+						const TSharedPtr<FJsonObject> Says = Record->AsObject();
 
-					if (!Says.IsValid()) continue;
+						if (!Says.IsValid()) continue;
 
-					const int32 Index = Says->GetIntegerField(TEXT("CopyIndex"));
+						const int32 Index = Says->GetIntegerField(TEXT("CopyIndex"));
 
-					Whose.Add(Index, Which);
+						Whose.Add(Index, Which);
 
-					if (FString Done; Says->TryGetStringField(TEXT("PostCopyOperation"), Done)) Doing.Add(Index, Done);
+						{
+							FString Done;
+							if (Says->TryGetStringField(TEXT("PostCopyOperation"), Done)) Doing.Add(Index, Done);
+						}
+					}
 				}
 			}
 		}
@@ -1321,12 +1424,18 @@ void IAnimationBlueprintImporter::ReadBindings(const TSharedPtr<FJsonObject>& No
 		TArray<FString> From;
 		TArray<FString> Onto;
 
-		if (const int32 At = Copy->GetIntegerField(TEXT("AccessIndex")); Sources->IsValidIndex(At)) {
-			Walk((*Sources)[At]->AsObject(), From);
+		{
+			const int32 At = Copy->GetIntegerField(TEXT("AccessIndex"));
+			if (Sources->IsValidIndex(At)) {
+				Walk((*Sources)[At]->AsObject(), From);
+			}
 		}
 
-		if (const int32 At = Copy->GetIntegerField(TEXT("DestAccessStartIndex")); Destinations->IsValidIndex(At)) {
-			Walk((*Destinations)[At]->AsObject(), Onto);
+		{
+			const int32 At = Copy->GetIntegerField(TEXT("DestAccessStartIndex"));
+			if (Destinations->IsValidIndex(At)) {
+				Walk((*Destinations)[At]->AsObject(), Onto);
+			}
 		}
 
 		if (From.Num() == 0 || Onto.Num() == 0) continue;
@@ -1406,19 +1515,22 @@ void IAnimationBlueprintImporter::ReadBindings(const TSharedPtr<FJsonObject>& No
 		 * wrong answer every frame. So it is drawn instead the variable, then a Not which is
 		 * what somebody wrote to get a copy that negates in the first place. A member of a struct
 		 * the variable holds is drawn the same way, broken out of it on the way to the Not. */
-		if (const FString* Done = Doing.Find(Index); Done != nullptr && !Done->EndsWith(TEXT("::None"))) {
-			if (!Done->EndsWith(TEXT("::LogicalNegateBool"))) {
-				FImportIssues::Report(
-					EImportIssue::Data,
-					TEXT("A binding that does something to the value on the way"),
-					FString::Printf(TEXT("'%s' hands \"%s\" to %s.%s as %s, which a pin binding has no way of saying."),
-						*GetAssetName(), *FString::Join(From, TEXT(".")), *Key, *Member.ToString(), **Done)
-				);
+		{
+			const FString* Done = Doing.Find(Index);
+			if (Done != nullptr && !Done->EndsWith(TEXT("::None"))) {
+				if (!Done->EndsWith(TEXT("::LogicalNegateBool"))) {
+					FImportIssues::Report(
+						EImportIssue::Data,
+						TEXT("A binding that does something to the value on the way"),
+						FString::Printf(TEXT("'%s' hands \"%s\" to %s.%s as %s, which a pin binding has no way of saying."),
+							*GetAssetName(), *FString::Join(From, TEXT(".")), *Key, *Member.ToString(), **Done)
+					);
 
-				continue;
+					continue;
+				}
+
+				bTurned = true;
 			}
-
-			bTurned = true;
 		}
 
 		Bindings.FindOrAdd(Key).Add(FHandedOver{ Member, From, bTurned });
@@ -2299,18 +2411,24 @@ void IAnimationBlueprintImporter::CreateAnimGraphNodes(UEdGraph* AnimGraph, cons
 		if (!Class && (NodeType == TEXT("AnimGraphNode_RigMapper") || NodeType == TEXT("FortAnimGraphNode_BlendFacialCurves"))) {
 			const bool bCurveBlend = NodeType == TEXT("FortAnimGraphNode_BlendFacialCurves");
 			const TCHAR* SourcePin = bCurveBlend ? TEXT("FirstPose") : TEXT("SourcePose");
-			if (const TSharedPtr<FJsonObject>* Source = nullptr; Value->TryGetObjectField(SourcePin, Source)) {
-				// Keep the primary pose flowing when the target editor lacks the cooked mapping node.
-				TSharedPtr<FJsonObject> Fallback = MakeShared<FJsonObject>();
-				Fallback->SetObjectField(TEXT("A"), *Source);
-				Fallback->SetNumberField(TEXT("Alpha"), 0.0);
-				if (const TSharedPtr<FJsonObject>* Second = nullptr; bCurveBlend && Value->TryGetObjectField(TEXT("SecondPose"), Second)) {
-					Fallback->SetObjectField(TEXT("B"), *Second);
+			{
+				const TSharedPtr<FJsonObject>* Source = nullptr;
+				if (Value->TryGetObjectField(SourcePin, Source)) {
+					// Keep the primary pose flowing when the target editor lacks the cooked mapping node.
+					TSharedPtr<FJsonObject> Fallback = MakeShared<FJsonObject>();
+					Fallback->SetObjectField(TEXT("A"), *Source);
+					Fallback->SetNumberField(TEXT("Alpha"), 0.0);
+					{
+						const TSharedPtr<FJsonObject>* Second = nullptr;
+						if (bCurveBlend && Value->TryGetObjectField(TEXT("SecondPose"), Second)) {
+							Fallback->SetObjectField(TEXT("B"), *Second);
+						}
+					}
+					Value = MoveTemp(Fallback);
+					Class = UAnimGraphNode_TwoWayBlend::StaticClass();
+					bPoseFallback = true;
+					UE_LOG(LogReflection, Warning, TEXT("\"%s\" passes through %s because this editor has no %s"), *Key, SourcePin, *NodeType);
 				}
-				Value = MoveTemp(Fallback);
-				Class = UAnimGraphNode_TwoWayBlend::StaticClass();
-				bPoseFallback = true;
-				UE_LOG(LogReflection, Warning, TEXT("\"%s\" passes through %s because this editor has no %s"), *Key, SourcePin, *NodeType);
 			}
 		}
 
@@ -2364,32 +2482,35 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 		/* Post-processing modifications ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 		if (NodeProperties->HasField(TEXT("GroupRole")) && NodeProperties->HasField(TEXT("GroupIndex"))) {
 			/* -1 is no group at all, and the class only names as many as it has */
-			if (const int32 Which = NodeProperties->GetIntegerField(TEXT("GroupIndex")); SyncGroupNames.IsValidIndex(Which)) {
-				const FStructProperty* Inside = GetNodeStructProperty(Node);
-				const UScriptStruct* Holds = Inside != nullptr ? Inside->Struct : nullptr;
+			{
+				const int32 Which = NodeProperties->GetIntegerField(TEXT("GroupIndex"));
+				if (SyncGroupNames.IsValidIndex(Which)) {
+					const FStructProperty* Inside = GetNodeStructProperty(Node);
+					const UScriptStruct* Holds = Inside != nullptr ? Inside->Struct : nullptr;
 
-				/* Which sync group it plays in, said the way this engine says it.
-				 *
-				 * An older one numbers them, against a list the class keeps, and holds the number
-				 * and the part it plays together in one struct. A newer one names the group on the
-				 * node itself and says separately whether it syncs at all.
-				 *
-				 * Written the old way and read by the new, none of it lands anywhere: the struct it
-				 * was put in does not exist, so the node plays in no group and nothing says why. */
-				if (Holds != nullptr && Holds->FindPropertyByName(TEXT("GroupName")) != nullptr) {
-					NodeProperties->SetStringField(TEXT("GroupName"), SyncGroupNames[Which]);
+					/* Which sync group it plays in, said the way this engine says it.
+					 *
+					 * An older one numbers them, against a list the class keeps, and holds the number
+					 * and the part it plays together in one struct. A newer one names the group on the
+					 * node itself and says separately whether it syncs at all.
+					 *
+					 * Written the old way and read by the new, none of it lands anywhere: the struct it
+					 * was put in does not exist, so the node plays in no group and nothing says why. */
+					if (Holds != nullptr && Holds->FindPropertyByName(TEXT("GroupName")) != nullptr) {
+						NodeProperties->SetStringField(TEXT("GroupName"), SyncGroupNames[Which]);
 
-					/* Named but never told to use it, a group is just a name sitting on a node */
-					if (Holds->FindPropertyByName(TEXT("Method")) != nullptr && !NodeProperties->HasField(TEXT("Method"))) {
-						NodeProperties->SetStringField(TEXT("Method"), TEXT("EAnimSyncMethod::SyncGroup"));
+						/* Named but never told to use it, a group is just a name sitting on a node */
+						if (Holds->FindPropertyByName(TEXT("Method")) != nullptr && !NodeProperties->HasField(TEXT("Method"))) {
+							NodeProperties->SetStringField(TEXT("Method"), TEXT("EAnimSyncMethod::SyncGroup"));
+						}
+					} else {
+						TSharedPtr<FJsonObject> SyncGroup = MakeShared<FJsonObject>();
+
+						SyncGroup->SetStringField(TEXT("GroupName"), SyncGroupNames[Which]);
+						SyncGroup->SetStringField(TEXT("GroupRole"), NodeProperties->GetStringField(TEXT("GroupRole")));
+
+						NodeProperties->SetObjectField(TEXT("SyncGroup"), SyncGroup);
 					}
-				} else {
-					TSharedPtr<FJsonObject> SyncGroup = MakeShared<FJsonObject>();
-
-					SyncGroup->SetStringField(TEXT("GroupName"), SyncGroupNames[Which]);
-					SyncGroup->SetStringField(TEXT("GroupRole"), NodeProperties->GetStringField(TEXT("GroupRole")));
-
-					NodeProperties->SetObjectField(TEXT("SyncGroup"), SyncGroup);
 				}
 			}
 		}
@@ -2397,12 +2518,15 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 		/* 4.26 names the group on the node already, but has no Method: 5.0 added it, and a named
 		 * group with the method left at its default is refused at compile ("set to not use named
 		 * sync groups, but a sync group is set"). Named is syncing, so it is said so. */
-		if (FString Grouped; NodeProperties->TryGetStringField(TEXT("GroupName"), Grouped) && !Grouped.IsEmpty() && Grouped != TEXT("None") && !NodeProperties->HasField(TEXT("Method"))) {
-			const FStructProperty* Inside = GetNodeStructProperty(Node);
-			const UScriptStruct* Holds = Inside != nullptr ? Inside->Struct : nullptr;
+		{
+			FString Grouped;
+			if (NodeProperties->TryGetStringField(TEXT("GroupName"), Grouped) && !Grouped.IsEmpty() && Grouped != TEXT("None") && !NodeProperties->HasField(TEXT("Method"))) {
+				const FStructProperty* Inside = GetNodeStructProperty(Node);
+				const UScriptStruct* Holds = Inside != nullptr ? Inside->Struct : nullptr;
 
-			if (Holds != nullptr && Holds->FindPropertyByName(TEXT("Method")) != nullptr) {
-				NodeProperties->SetStringField(TEXT("Method"), TEXT("EAnimSyncMethod::SyncGroup"));
+				if (Holds != nullptr && Holds->FindPropertyByName(TEXT("Method")) != nullptr) {
+					NodeProperties->SetStringField(TEXT("Method"), TEXT("EAnimSyncMethod::SyncGroup"));
+				}
 			}
 		}
 
@@ -2494,9 +2618,12 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 
 #if !UE4_22_BELOW
 		if (Cast<UAnimGraphNode_CustomProperty>(Node) != nullptr) {
-			if (const TArray<TSharedPtr<FJsonValue>>* Listed = nullptr; NodeProperties->TryGetArrayField(TEXT("DestPropertyNames"), Listed)) {
-				for (const TSharedPtr<FJsonValue>& One : *Listed) {
-					if (One.IsValid()) Handing.Add(One->AsString());
+			{
+				const TArray<TSharedPtr<FJsonValue>>* Listed = nullptr;
+				if (NodeProperties->TryGetArrayField(TEXT("DestPropertyNames"), Listed)) {
+					for (const TSharedPtr<FJsonValue>& One : *Listed) {
+						if (One.IsValid()) Handing.Add(One->AsString());
+					}
 				}
 			}
 
@@ -2526,12 +2653,18 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 			if (Inside->Struct->FindPropertyByName(FName(*Says.Key)) != nullptr) continue;
 			if (Inside->Struct->FindPropertyByName(FName(*Says.Value)) == nullptr) continue;
 
-			if (const TSharedPtr<FJsonObject>* Held = nullptr; NodeProperties->TryGetObjectField(Says.Key, Held)) {
-				if (const TSharedPtr<FJsonObject>* Named = nullptr; (*Held)->TryGetObjectField(TEXT("BlueprintRigClass"), Named)) {
-					NodeProperties->SetObjectField(Says.Value, *Named);
+			{
+				const TSharedPtr<FJsonObject>* Held = nullptr;
+				if (NodeProperties->TryGetObjectField(Says.Key, Held)) {
+					{
+						const TSharedPtr<FJsonObject>* Named = nullptr;
+						if ((*Held)->TryGetObjectField(TEXT("BlueprintRigClass"), Named)) {
+							NodeProperties->SetObjectField(Says.Value, *Named);
 
-					UE_LOG(LogReflection, Display, TEXT("\"%s\" names its rig through %s, which this build reads as %s"),
-						*NodeExport->GetName().ToString(), *Says.Key, *Says.Value);
+							UE_LOG(LogReflection, Display, TEXT("\"%s\" names its rig through %s, which this build reads as %s"),
+								*NodeExport->GetName().ToString(), *Says.Key, *Says.Value);
+						}
+					}
 				}
 			}
 
@@ -2564,10 +2697,13 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 			 * The engine looks the saver up by this name itself, over every graph the blueprint
 			 * has, whenever the node it is holding turns out to be no good. Left empty there is
 			 * nothing to look up: the compiler reaches for the node instead and goes down on it. */
-			if (FString Cached; NodeProperties->TryGetStringField(TEXT("CachePoseName"), Cached)) {
-				/* Set the way the class says to, since the node keeps it to itself */
-				if (FStrProperty* Under = FindFProperty<FStrProperty>(UAnimGraphNode_UseCachedPose::StaticClass(), TEXT("NameOfCache"))) {
-					Under->SetPropertyValue_InContainer(UseCachedPose, Cached);
+			{
+				FString Cached;
+				if (NodeProperties->TryGetStringField(TEXT("CachePoseName"), Cached)) {
+					/* Set the way the class says to, since the node keeps it to itself */
+					if (FStrProperty* Under = FindFProperty<FStrProperty>(UAnimGraphNode_UseCachedPose::StaticClass(), TEXT("NameOfCache"))) {
+						Under->SetPropertyValue_InContainer(UseCachedPose, Cached);
+					}
 				}
 			}
 
@@ -2598,51 +2734,54 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 		 * enum this build has not got, and is blended by number instead, enums this build has or not.
 		 * Followed step by step through what each step holds, the last one is the enum. Asked before
 		 * the bindings are put on, since the pin that takes the value is drawn as that enum. */
-		if (UAnimGraphNode_BlendListByEnum* ByEnum = Cast<UAnimGraphNode_BlendListByEnum>(Node); ByEnum != nullptr && ByEnum->GetEnum() == nullptr) {
-			if (const TArray<FHandedOver>* Says = Bindings.Find(NodeExport->GetName().ToString())) {
-				for (const FHandedOver& One : *Says) {
-					if (One.Member != TEXT("ActiveEnumValue")) continue;
+		{
+			UAnimGraphNode_BlendListByEnum* ByEnum = Cast<UAnimGraphNode_BlendListByEnum>(Node);
+			if (ByEnum != nullptr && ByEnum->GetEnum() == nullptr) {
+				if (const TArray<FHandedOver>* Says = Bindings.Find(NodeExport->GetName().ToString())) {
+					for (const FHandedOver& One : *Says) {
+						if (One.Member != TEXT("ActiveEnumValue")) continue;
 
-					const UStruct* Through = AnimBlueprint->SkeletonGeneratedClass != nullptr
-						? static_cast<UStruct*>(AnimBlueprint->SkeletonGeneratedClass)
-						: static_cast<UStruct*>(AnimBlueprint->ParentClass);
+						const UStruct* Through = AnimBlueprint->SkeletonGeneratedClass != nullptr
+							? static_cast<UStruct*>(AnimBlueprint->SkeletonGeneratedClass)
+							: static_cast<UStruct*>(AnimBlueprint->ParentClass);
 
-					const FProperty* Reached = nullptr;
+						const FProperty* Reached = nullptr;
 
-					for (const FString& Step : One.Path) {
-						if (Through == nullptr) {
-							Reached = nullptr;
+						for (const FString& Step : One.Path) {
+							if (Through == nullptr) {
+								Reached = nullptr;
 
-							break;
+								break;
+							}
+
+							Reached = Through->FindPropertyByName(FName(*Step));
+
+							if (const FStructProperty* AsStruct = CastField<FStructProperty>(Reached)) {
+								Through = AsStruct->Struct;
+							} else if (const FObjectPropertyBase* AsObject = CastField<FObjectPropertyBase>(Reached)) {
+								Through = AsObject->PropertyClass;
+							} else {
+								Through = nullptr;
+							}
 						}
 
-						Reached = Through->FindPropertyByName(FName(*Step));
+						UEnum* Blends = nullptr;
 
-						if (const FStructProperty* AsStruct = CastField<FStructProperty>(Reached)) {
-							Through = AsStruct->Struct;
-						} else if (const FObjectPropertyBase* AsObject = CastField<FObjectPropertyBase>(Reached)) {
-							Through = AsObject->PropertyClass;
-						} else {
-							Through = nullptr;
+						if (const FByteProperty* AsByte = CastField<FByteProperty>(Reached)) {
+							Blends = AsByte->Enum;
+						} else if (const FEnumProperty* AsEnum = CastField<FEnumProperty>(Reached)) {
+							Blends = AsEnum->GetEnum();
 						}
-					}
 
-					UEnum* Blends = nullptr;
-
-					if (const FByteProperty* AsByte = CastField<FByteProperty>(Reached)) {
-						Blends = AsByte->Enum;
-					} else if (const FEnumProperty* AsEnum = CastField<FEnumProperty>(Reached)) {
-						Blends = AsEnum->GetEnum();
-					}
-
-					/* Set the way the older way sets it, since the node keeps it to itself */
-					if (Blends != nullptr) {
-						if (FObjectProperty* Bound = FindFProperty<FObjectProperty>(ByEnum->GetClass(), TEXT("BoundEnum"))) {
-							Bound->SetObjectPropertyValue_InContainer(ByEnum, Blends);
+						/* Set the way the older way sets it, since the node keeps it to itself */
+						if (Blends != nullptr) {
+							if (FObjectProperty* Bound = FindFProperty<FObjectProperty>(ByEnum->GetClass(), TEXT("BoundEnum"))) {
+								Bound->SetObjectPropertyValue_InContainer(ByEnum, Blends);
+							}
 						}
-					}
 
-					break;
+						break;
+					}
 				}
 			}
 		}
@@ -2660,59 +2799,68 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 		 * Blending by number is the same node underneath: the same poses in the same order, chosen
 		 * by index rather than by name. What is lost is the names, so they are said in a comment
 		 * rather than quietly dropped. */
-		if (const UAnimGraphNode_BlendListByEnum* ByEnum = Cast<UAnimGraphNode_BlendListByEnum>(Node); ByEnum != nullptr && ByEnum->GetEnum() == nullptr) {
-			if (UEdGraph* Into = Node->GetGraph()) {
-				UAnimGraphNode_BlendListByInt* ByNumber = NewObject<UAnimGraphNode_BlendListByInt>(Into);
+		{
+			const UAnimGraphNode_BlendListByEnum* ByEnum = Cast<UAnimGraphNode_BlendListByEnum>(Node);
+			if (ByEnum != nullptr && ByEnum->GetEnum() == nullptr) {
+				if (UEdGraph* Into = Node->GetGraph()) {
+					UAnimGraphNode_BlendListByInt* ByNumber = NewObject<UAnimGraphNode_BlendListByInt>(Into);
 
-				Into->AddNode(ByNumber, false, false);
+					Into->AddNode(ByNumber, false, false);
 
-				ByNumber->CreateNewGuid();
+					ByNumber->CreateNewGuid();
 
-				/* Read again into the new node, since the poses and their times are the same */
-				GetObjectSerializer()->DeserializeObjectProperties(NodeProperties, ByNumber);
+					/* Read again into the new node, since the poses and their times are the same */
+					GetObjectSerializer()->DeserializeObjectProperties(NodeProperties, ByNumber);
 
-				/* Left on the pose the cooked node chose, rather than on its first one.
-				 *
-				 * By enum, the value goes through the node's own map of entries to poses, and the
-				 * first pose is the default no entry picks: in most blends it is the one nobody
-				 * wired. By number there is no map, and nothing drives the number either, since
-				 * whatever drove the enum is what this build hasn't got. So the node is told the
-				 * pose the cook's own value maps to, which is the one the game plays until its code
-				 * says otherwise. */
-				if (const TArray<TSharedPtr<FJsonValue>>* Mapped = nullptr; NodeProperties->TryGetArrayField(TEXT("EnumToPoseIndex"), Mapped)) {
-					int32 Value = 0;
-					NodeProperties->TryGetNumberField(TEXT("ActiveEnumValue"), Value);
+					/* Left on the pose the cooked node chose, rather than on its first one.
+					 *
+					 * By enum, the value goes through the node's own map of entries to poses, and the
+					 * first pose is the default no entry picks: in most blends it is the one nobody
+					 * wired. By number there is no map, and nothing drives the number either, since
+					 * whatever drove the enum is what this build hasn't got. So the node is told the
+					 * pose the cook's own value maps to, which is the one the game plays until its code
+					 * says otherwise. */
+					{
+						const TArray<TSharedPtr<FJsonValue>>* Mapped = nullptr;
+						if (NodeProperties->TryGetArrayField(TEXT("EnumToPoseIndex"), Mapped)) {
+							int32 Value = 0;
+							NodeProperties->TryGetNumberField(TEXT("ActiveEnumValue"), Value);
 
-					const FStructProperty* Inside = GetNodeStructProperty(ByNumber);
-					const FIntProperty* Chosen = Inside != nullptr && Inside->Struct != nullptr
-						? CastField<FIntProperty>(Inside->Struct->FindPropertyByName(TEXT("ActiveChildIndex")))
-						: nullptr;
+							const FStructProperty* Inside = GetNodeStructProperty(ByNumber);
+							const FIntProperty* Chosen = Inside != nullptr && Inside->Struct != nullptr
+								? CastField<FIntProperty>(Inside->Struct->FindPropertyByName(TEXT("ActiveChildIndex")))
+								: nullptr;
 
-					if (Chosen != nullptr && Mapped->IsValidIndex(Value) && (*Mapped)[Value].IsValid()) {
-						const int32 Pose = static_cast<int32>((*Mapped)[Value]->AsNumber());
+							if (Chosen != nullptr && Mapped->IsValidIndex(Value) && (*Mapped)[Value].IsValid()) {
+								const int32 Pose = static_cast<int32>((*Mapped)[Value]->AsNumber());
 
-						Chosen->SetPropertyValue_InContainer(Inside->ContainerPtrToValuePtr<void>(ByNumber), Pose);
+								Chosen->SetPropertyValue_InContainer(Inside->ContainerPtrToValuePtr<void>(ByNumber), Pose);
 
-						UE_LOG(LogReflection, Display, TEXT("\"%s\" held %d, which picks pose %d"), *NodeExport->GetName().ToString(), Value, Pose);
+								UE_LOG(LogReflection, Display, TEXT("\"%s\" held %d, which picks pose %d"), *NodeExport->GetName().ToString(), Value, Pose);
+							}
+						}
 					}
+
+					FString Said = TEXT("was blended by an enum this build has not got");
+
+					{
+						FString Named;
+						if (NodeProperties->TryGetStringField(TEXT("BoundEnum"), Named) && !Named.IsEmpty()) {
+							Said = FString::Printf(TEXT("was blended by \"%s\", which this build has not got"), *Named);
+						}
+					}
+
+					ByNumber->NodeComment = Said;
+					ByNumber->bCommentBubbleVisible = true;
+
+					Into->RemoveNode(Node);
+
+					NodeExport->Object = ByNumber;
+
+					Node = ByNumber;
+
+					UE_LOG(LogReflection, Warning, TEXT("\"%s\" %s, so it blends by number"), *NodeExport->GetName().ToString(), *Said);
 				}
-
-				FString Said = TEXT("was blended by an enum this build has not got");
-
-				if (FString Named; NodeProperties->TryGetStringField(TEXT("BoundEnum"), Named) && !Named.IsEmpty()) {
-					Said = FString::Printf(TEXT("was blended by \"%s\", which this build has not got"), *Named);
-				}
-
-				ByNumber->NodeComment = Said;
-				ByNumber->bCommentBubbleVisible = true;
-
-				Into->RemoveNode(Node);
-
-				NodeExport->Object = ByNumber;
-
-				Node = ByNumber;
-
-				UE_LOG(LogReflection, Warning, TEXT("\"%s\" %s, so it blends by number"), *NodeExport->GetName().ToString(), *Said);
 			}
 		}
 
@@ -2720,33 +2868,38 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 		 * runtime node's Layer: the name, title and every pose pin the node makes come from it. A cook
 		 * only keeps the runtime node, so the reference is put back from Layer and Interface, the way
 		 * UAnimGraphNode_LinkedAnimLayer::SetLayerName does (not exported, so done here by hand). */
-		if (UAnimGraphNode_LinkedAnimLayer* LayerNode = Cast<UAnimGraphNode_LinkedAnimLayer>(Node); LayerNode != nullptr && !LayerNode->Node.Layer.IsNone()) {
-			const FName LayerName = LayerNode->Node.Layer;
+#if !UE4_23_BELOW
+		{
+			UAnimGraphNode_LinkedAnimLayer* LayerNode = Cast<UAnimGraphNode_LinkedAnimLayer>(Node);
+			if (LayerNode != nullptr && !LayerNode->Node.Layer.IsNone()) {
+				const FName LayerName = LayerNode->Node.Layer;
 
-			if (const FStructProperty* Reference = FindFProperty<FStructProperty>(LayerNode->GetClass(), TEXT("FunctionReference"))) {
-				FMemberReference* FunctionReference = Reference->ContainerPtrToValuePtr<FMemberReference>(LayerNode);
+				if (const FStructProperty* Reference = FindFProperty<FStructProperty>(LayerNode->GetClass(), TEXT("FunctionReference"))) {
+					FMemberReference* FunctionReference = Reference->ContainerPtrToValuePtr<FMemberReference>(LayerNode);
 
-				if (UClass* Target = LayerNode->Node.Interface.Get()) {
-					FGuid FunctionGuid;
-					FBlueprintEditorUtils::GetFunctionGuidFromClassByFieldName(FBlueprintEditorUtils::GetMostUpToDateClass(Target), LayerName, FunctionGuid);
-					FunctionReference->SetExternalMember(LayerName, Target, FunctionGuid);
-				} else {
-					FunctionReference->SetSelfMember(LayerName);
+					if (UClass* Target = LayerNode->Node.Interface.Get()) {
+						FGuid FunctionGuid;
+						FBlueprintEditorUtils::GetFunctionGuidFromClassByFieldName(FBlueprintEditorUtils::GetMostUpToDateClass(Target), LayerName, FunctionGuid);
+						FunctionReference->SetExternalMember(LayerName, Target, FunctionGuid);
+					} else {
+						FunctionReference->SetSelfMember(LayerName);
+					}
 				}
-			}
 
-			/* And the guid of the interface graph it names, which is how the editor keeps a layer node
-			 * pointed at its layer through a rename */
-			if (!LayerNode->InterfaceGuid.IsValid() && AnimBlueprint != nullptr) {
-				for (const FBPInterfaceDescription& Implemented : AnimBlueprint->ImplementedInterfaces) {
-					for (const UEdGraph* InterfaceGraph : Implemented.Graphs) {
-						if (InterfaceGraph != nullptr && InterfaceGraph->GetFName() == LayerName) {
-							LayerNode->InterfaceGuid = InterfaceGraph->InterfaceGuid;
+				/* And the guid of the interface graph it names, which is how the editor keeps a layer node
+				 * pointed at its layer through a rename */
+				if (!LayerNode->InterfaceGuid.IsValid() && AnimBlueprint != nullptr) {
+					for (const FBPInterfaceDescription& Implemented : AnimBlueprint->ImplementedInterfaces) {
+						for (const UEdGraph* InterfaceGraph : Implemented.Graphs) {
+							if (InterfaceGraph != nullptr && InterfaceGraph->GetFName() == LayerName) {
+								LayerNode->InterfaceGuid = InterfaceGraph->InterfaceGuid;
+							}
 						}
 					}
 				}
 			}
 		}
+#endif
 
 		const UReflectionSettings* Settings = GetSettings();
 		if (Settings->AssetSettings.AnimationBlueprint.NodeIDComments) {
@@ -2760,8 +2913,11 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 		/* How many poses it was written with, taken before anything is added to it */
 		int32 Poses = INDEX_NONE;
 
-		if (const TArray<TSharedPtr<FJsonValue>>* Listed = nullptr; NodeProperties->TryGetArrayField(TEXT("BlendPose"), Listed)) {
-			Poses = Listed->Num();
+		{
+			const TArray<TSharedPtr<FJsonValue>>* Listed = nullptr;
+			if (NodeProperties->TryGetArrayField(TEXT("BlendPose"), Listed)) {
+				Poses = Listed->Num();
+			}
 		}
 
 		Node->PostPlacedNewNode();
@@ -2773,44 +2929,47 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 		 * every pose it had. Left alone, each of them comes back one pose over, wired to nothing,
 		 * and the times no longer line up with the poses they were for. */
 		if (Poses != INDEX_NONE) {
-			if (const FStructProperty* Inside = GetNodeStructProperty(Node); Inside != nullptr && Inside->Struct != nullptr) {
-				void* Held = Inside->ContainerPtrToValuePtr<void>(Node);
+			{
+				const FStructProperty* Inside = GetNodeStructProperty(Node);
+				if (Inside != nullptr && Inside->Struct != nullptr) {
+					void* Held = Inside->ContainerPtrToValuePtr<void>(Node);
 
-				bool bTrimmed = false;
+					bool bTrimmed = false;
 
-				for (const TCHAR* Named : { TEXT("BlendPose"), TEXT("BlendTime") }) {
-					const FArrayProperty* Listed = CastField<FArrayProperty>(Inside->Struct->FindPropertyByName(Named));
+					for (const TCHAR* Named : { TEXT("BlendPose"), TEXT("BlendTime") }) {
+						const FArrayProperty* Listed = CastField<FArrayProperty>(Inside->Struct->FindPropertyByName(Named));
 
-					if (Listed == nullptr) continue;
+						if (Listed == nullptr) continue;
 
-					FScriptArrayHelper Holds(Listed, Listed->ContainerPtrToValuePtr<void>(Held));
+						FScriptArrayHelper Holds(Listed, Listed->ContainerPtrToValuePtr<void>(Held));
 
-					if (Holds.Num() <= Poses) continue;
+						if (Holds.Num() <= Poses) continue;
 
-					Holds.Resize(Poses);
+						Holds.Resize(Poses);
 
-					bTrimmed = true;
-				}
+						bTrimmed = true;
+					}
 
-				if (bTrimmed) {
-					Node->ReconstructNode();
+					if (bTrimmed) {
+						Node->ReconstructNode();
 
-					/* And the pin the pose left behind goes with it.
-					 *
-					 * Laying a node out again keeps a pin that no longer answers to anything, so
-					 * long as somebody had put something on it the point being to show what was
-					 * about to be lost rather than drop it quietly. Here what was put on it is the
-					 * blend time the editor gave the pose it added of its own accord, and that pose
-					 * is the one just taken off again. Nothing is being lost, so nothing is shown:
-					 * the pin is taken off with it. */
-					for (int32 At = Node->Pins.Num() - 1; At >= 0; --At) {
-						UEdGraphPin* Pin = Node->Pins[At];
+						/* And the pin the pose left behind goes with it.
+						 *
+						 * Laying a node out again keeps a pin that no longer answers to anything, so
+						 * long as somebody had put something on it the point being to show what was
+						 * about to be lost rather than drop it quietly. Here what was put on it is the
+						 * blend time the editor gave the pose it added of its own accord, and that pose
+						 * is the one just taken off again. Nothing is being lost, so nothing is shown:
+						 * the pin is taken off with it. */
+						for (int32 At = Node->Pins.Num() - 1; At >= 0; --At) {
+							UEdGraphPin* Pin = Node->Pins[At];
 
-						if (Pin == nullptr || !Pin->bOrphanedPin) continue;
+							if (Pin == nullptr || !Pin->bOrphanedPin) continue;
 
-						Pin->BreakAllPinLinks();
+							Pin->BreakAllPinLinks();
 
-						Node->RemovePin(Pin);
+							Node->RemovePin(Pin);
+						}
 					}
 				}
 			}
@@ -2911,7 +3070,7 @@ void IAnimationBlueprintImporter::ConnectAnimGraphNodes(FUObjectExportContainer*
                                 /* Still nothing to feed: the layer the node runs has no graph yet (the
                                  * main graph is laid out before the layers are), so the node has made
                                  * no pose pins. Held back until every layer graph exists. */
-                                if (Node->FindPin(IndexedPinName, EGPD_Input) == nullptr && Node->IsA<UAnimGraphNode_LinkedAnimGraphBase>()) {
+                                if (Node->FindPin(IndexedPinName, EGPD_Input) == nullptr && IsLinkedAnimGraphNode(Node)) {
                                     FPendingLayerPose& Pending = PendingLayerPoses.AddDefaulted_GetRef();
                                     Pending.Node = Node;
                                     Pending.Feeding = TargetNode;
@@ -2985,11 +3144,14 @@ void IAnimationBlueprintImporter::ProcessEvaluateGraphExposedInputs(const TShare
 		/* Named as an object before 4.25 and as a field path after */
 		FString NodeName;
 
-		if (const TArray<TSharedPtr<FJsonValue>>* Path = nullptr; (*Owner)->TryGetArrayField(TEXT("Path"), Path) && Path->Num() > 0) {
-			NodeName = (*Path)[0]->AsString();
-		} else if ((*Owner)->TryGetStringField(TEXT("ObjectName"), NodeName)) {
-			NodeName.Split(":", nullptr, &NodeName);
-			NodeName = NodeName.Replace(TEXT("'"), TEXT(""));
+		{
+			const TArray<TSharedPtr<FJsonValue>>* Path = nullptr;
+			if ((*Owner)->TryGetArrayField(TEXT("Path"), Path) && Path->Num() > 0) {
+				NodeName = (*Path)[0]->AsString();
+			} else if ((*Owner)->TryGetStringField(TEXT("ObjectName"), NodeName)) {
+				NodeName.Split(":", nullptr, &NodeName);
+				NodeName = NodeName.Replace(TEXT("'"), TEXT(""));
+			}
 		}
 
 		const TSharedPtr<FJsonObject>* Node = nullptr;

@@ -155,8 +155,11 @@ namespace {
 
 		if (Held.Has(TEXT("Type")) || Container == nullptr) return Held;
 
-		if (const FUObjectExport* Named = Container->GetExportByObjectPath(Held.JsonObject); Named != nullptr && Named->IsJsonValid()) {
-			return FUObjectJsonValueExport(Named->JsonObject);
+		{
+			const FUObjectExport* Named = Container->GetExportByObjectPath(Held.JsonObject);
+			if (Named != nullptr && Named->IsJsonValid()) {
+				return FUObjectJsonValueExport(Named->JsonObject);
+			}
 		}
 
 		return Held;
@@ -196,7 +199,12 @@ namespace {
 		}
 
 		if (Kind == TEXT("IntProperty")) OutType.PinCategory = UEdGraphSchema_K2::PC_Int;
+#if UE4_21_BELOW
+		/* No 64 bit integer pin before 4.22 */
+		else if (Kind == TEXT("Int64Property")) OutType.PinCategory = UEdGraphSchema_K2::PC_Int;
+#else
 		else if (Kind == TEXT("Int64Property")) OutType.PinCategory = UEdGraphSchema_K2::PC_Int64;
+#endif
 		else if (Kind == TEXT("BoolProperty")) OutType.PinCategory = UEdGraphSchema_K2::PC_Boolean;
 		else if (Kind == TEXT("FloatProperty") || Kind == TEXT("DoubleProperty")) {
 			/* 5.0 folded the two into one category and put the width in the sub category. Before
@@ -318,15 +326,18 @@ namespace {
 
 			/* Or declared in this asset, by an export the owner names */
 			if (Container != nullptr && Owner.JsonObject.IsValid()) {
-				if (const FUObjectExport* Held = Container->GetExportByObjectPath(Owner.JsonObject); Held != nullptr && Held->IsJsonValid()) {
-					for (const TSharedPtr<FJsonValue>& Declared : FBlueprintVariables::GetDeclared(Held->JsonObject, Container)) {
-						const TSharedPtr<FJsonObject> One = Declared.IsValid() ? Declared->AsObject() : nullptr;
+				{
+					const FUObjectExport* Held = Container->GetExportByObjectPath(Owner.JsonObject);
+					if (Held != nullptr && Held->IsJsonValid()) {
+						for (const TSharedPtr<FJsonValue>& Declared : FBlueprintVariables::GetDeclared(Held->JsonObject, Container)) {
+							const TSharedPtr<FJsonObject> One = Declared.IsValid() ? Declared->AsObject() : nullptr;
 
-						FString Declares;
+							FString Declares;
 
-						if (!One.IsValid() || !One->TryGetStringField(TEXT("Name"), Declares) || Declares != Named) continue;
+							if (!One.IsValid() || !One->TryGetStringField(TEXT("Name"), Declares) || Declares != Named) continue;
 
-						if (TypeOfProperty(FUObjectJsonValueExport(One), OutType, Container)) return true;
+							if (TypeOfProperty(FUObjectJsonValueExport(One), OutType, Container)) return true;
+						}
 					}
 				}
 			}
@@ -1012,10 +1023,13 @@ bool FBytecodeGraph::SpellMath(const FUObjectJsonValueExport& Expression, FStrin
 	/* A number said outright */
 	if (Token == TEXT("EX_DoubleConst") || Token == TEXT("EX_FloatConst") || Token == TEXT("EX_IntConst")) {
 		/* Written out as a number or as the text of one, depending on who wrote the export */
-		if (double Number = 0.0; Expression.JsonObject.IsValid() && Expression.JsonObject->TryGetNumberField(TEXT("Value"), Number)) {
-			Out = FString::SanitizeFloat(Number);
-		} else {
-			Out = Expression.Has(TEXT("Value")) ? Expression.GetString(TEXT("Value")) : FString();
+		{
+			double Number = 0.0;
+			if (Expression.JsonObject.IsValid() && Expression.JsonObject->TryGetNumberField(TEXT("Value"), Number)) {
+				Out = FString::SanitizeFloat(Number);
+			} else {
+				Out = Expression.Has(TEXT("Value")) ? Expression.GetString(TEXT("Value")) : FString();
+			}
 		}
 
 		return !Out.IsEmpty();
@@ -1237,24 +1251,33 @@ UK2Node* FBytecodeGraph::GetDataTableRow(const FUObjectJsonValueExport& Expressi
 
 	/* The table before anything else, since it is what the node types the row it hands back by,
 	 * and a row typed later would drop whatever had been wired to it in the meantime */
-	if (const FValue Reading = Read(Arguments[0]); Reading.Pin != nullptr) {
-		Connect(Reading.Pin, Table);
-	} else if (!Reading.Literal.IsEmpty()) {
-		ApplyLiteral(Table, Reading.Literal);
+	{
+		const FValue Reading = Read(Arguments[0]);
+		if (Reading.Pin != nullptr) {
+			Connect(Reading.Pin, Table);
+		} else if (!Reading.Literal.IsEmpty()) {
+			ApplyLiteral(Table, Reading.Literal);
 
-		Node->PinDefaultValueChanged(Table);
+			Node->PinDefaultValueChanged(Table);
+		}
 	}
 
-	if (const FValue Named = Read(Arguments[1]); Named.Pin != nullptr) {
-		Connect(Named.Pin, Row);
-	} else if (!Named.Literal.IsEmpty()) {
-		ApplyLiteral(Row, Named.Literal);
+	{
+		const FValue Named = Read(Arguments[1]);
+		if (Named.Pin != nullptr) {
+			Connect(Named.Pin, Row);
+		} else if (!Named.Literal.IsEmpty()) {
+			ApplyLiteral(Row, Named.Literal);
+		}
 	}
 
 	/* The local the row was put into is the row the node hands back */
 	if (Arguments[2].Has(TEXT("Variable"))) {
-		if (const FString Into = MacroReading::NamedProperty(Arguments[2].GetObject(TEXT("Variable"))); !Into.IsEmpty()) {
-			Locals.Add(Into, Result);
+		{
+			const FString Into = MacroReading::NamedProperty(Arguments[2].GetObject(TEXT("Variable")));
+			if (!Into.IsEmpty()) {
+				Locals.Add(Into, Result);
+			}
 		}
 	}
 
@@ -1366,11 +1389,14 @@ UEdGraphPin* FBytecodeGraph::PointAtDelegate(UK2Node_BaseMCDelegate* Node, const
 				if (Spelled.Split(TEXT("'"), nullptr, &Spelled)) {
 					Spelled.RemoveFromEnd(TEXT("'"));
 
-					if (FString Held; Spelled.Split(TEXT(":"), &Held, nullptr)) {
-						/* Written either as the class alone or as the whole way down to it */
-						Held.Split(TEXT("."), nullptr, &Held, ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+					{
+						FString Held;
+						if (Spelled.Split(TEXT(":"), &Held, nullptr)) {
+							/* Written either as the class alone or as the whole way down to it */
+							Held.Split(TEXT("."), nullptr, &Held, ESearchCase::CaseSensitive, ESearchDir::FromEnd);
 
-						Owner = FindClassByType(Held);
+							Owner = FindClassByType(Held);
+						}
 					}
 				}
 			}
@@ -1406,8 +1432,11 @@ UEdGraphPin* FBytecodeGraph::PointAtDelegate(UK2Node_BaseMCDelegate* Node, const
 
 	/* One of the blueprint's own, which is asked of itself */
 	if (Named.Has(TEXT("Variable"))) {
-		if (const FString Called = MacroReading::NamedProperty(Named.GetObject(TEXT("Variable"))); !Called.IsEmpty()) {
-			Node->DelegateReference.SetSelfMember(FName(*Called));
+		{
+			const FString Called = MacroReading::NamedProperty(Named.GetObject(TEXT("Variable")));
+			if (!Called.IsEmpty()) {
+				Node->DelegateReference.SetSelfMember(FName(*Called));
+			}
 		}
 	}
 
@@ -1495,8 +1524,11 @@ bool FBytecodeGraph::KeepsTemporary(const FString& Name) const {
 }
 
 UEdGraphPin* FBytecodeGraph::Temporary(const FString& Name, const FUObjectJsonValueExport& Property) {
-	if (const TWeakObjectPtr<UK2Node_TemporaryVariable>* Made = Temporaries.Find(Name); Made != nullptr && Made->IsValid()) {
-		return (*Made)->GetVariablePin();
+	{
+		const TWeakObjectPtr<UK2Node_TemporaryVariable>* Made = Temporaries.Find(Name);
+		if (Made != nullptr && Made->IsValid()) {
+			return (*Made)->GetVariablePin();
+		}
 	}
 
 	FEdGraphPinType Type;
@@ -1513,8 +1545,11 @@ UEdGraphPin* FBytecodeGraph::Temporary(const FString& Name, const FUObjectJsonVa
 	if (Name.StartsWith(Holding)) {
 		const FString Rest = Name.RightChop(Holding.Len());
 
-		if (const int32 Ends = Rest.Find(TEXT("_Variable"), ESearchCase::CaseSensitive, ESearchDir::FromEnd); Ends > 0) {
-			Node->NodeComment = Rest.Left(Ends);
+		{
+			const int32 Ends = Rest.Find(TEXT("_Variable"), ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+			if (Ends > 0) {
+				Node->NodeComment = Rest.Left(Ends);
+			}
 		}
 	}
 
@@ -2121,14 +2156,16 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 		 * nothing wired. An impure cast answers by the way it goes out instead and keeps no pin for
 		 * this, which is what reading through is for. */
 		if (Held.Pin != nullptr) {
-			if (UK2Node_DynamicCast* Casting = ::Cast<UK2Node_DynamicCast>(Held.Pin->GetOwningNode());
-				Casting != nullptr && Held.Pin == Casting->GetCastResultPin()) {
-				if (UEdGraphPin* Worked = Casting->GetBoolSuccessPin()) {
-					FValue Says;
+			{
+				UK2Node_DynamicCast* Casting = ::Cast<UK2Node_DynamicCast>(Held.Pin->GetOwningNode());
+				if (Casting != nullptr && Held.Pin == Casting->GetCastResultPin()) {
+					if (UEdGraphPin* Worked = Casting->GetBoolSuccessPin()) {
+						FValue Says;
 
-					Says.Pin = Worked;
+						Says.Pin = Worked;
 
-					return Says;
+						return Says;
+					}
 				}
 			}
 		}
@@ -2202,8 +2239,11 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 		bool bKnown = false;
 
 		/* Written out where it is used, carrying what it holds alongside it */
-		if (const FUObjectJsonValueExport Held = Stored.GetObject(TEXT("Property")); Held.Has(TEXT("Inner"))) {
-			bKnown = TypeOfProperty(DescribedBy(Held, TEXT("Inner"), Container), Element, Container);
+		{
+			const FUObjectJsonValueExport Held = Stored.GetObject(TEXT("Property"));
+			if (Held.Has(TEXT("Inner"))) {
+				bKnown = TypeOfProperty(DescribedBy(Held, TEXT("Inner"), Container), Element, Container);
+			}
 		}
 
 		/* Or named on whatever declares it, which this build has and can be asked outright */
@@ -2274,11 +2314,14 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 		/* Told outright rather than worked out. What the node does about being told is to look through
 		 * itself for a pin that already carries something, and until the values are in there is
 		 * nothing for it to find. */
-		if (FEdGraphPinType Element; Stored.Has(TEXT("Inner")) && TypeOfProperty(DescribedBy(Stored, TEXT("Inner"), Container), Element, Container)) {
-			TypeContainerNode(Node, Element, EPinContainerType::Array);
-		} else if (TypeOfPointer(Expression.GetObject(TEXT("AssigningProperty")), Element, Container)) {
-			/* Or named by its path alone, where the local is declared by something this build has */
-			TypeContainerNode(Node, Element, EPinContainerType::Array);
+		{
+			FEdGraphPinType Element;
+			if (Stored.Has(TEXT("Inner")) && TypeOfProperty(DescribedBy(Stored, TEXT("Inner"), Container), Element, Container)) {
+				TypeContainerNode(Node, Element, EPinContainerType::Array);
+			} else if (TypeOfPointer(Expression.GetObject(TEXT("AssigningProperty")), Element, Container)) {
+				/* Or named by its path alone, where the local is declared by something this build has */
+				TypeContainerNode(Node, Element, EPinContainerType::Array);
+			}
 		}
 
 		TArray<UEdGraphPin*> Into;
@@ -2323,8 +2366,11 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 
 		if (Token == TEXT("EX_SetMap")) {
 			/* The local, whose property is the map and says both halves */
-			if (FEdGraphPinType Whole; TypeOfPointer(Expression.GetObject(TEXT("MapProperty")), Whole, Container) && Whole.IsMap()) {
-				TypeMapNode(Node, Whole, FEdGraphPinType::GetPinTypeForTerminalType(Whole.PinValueType));
+			{
+				FEdGraphPinType Whole;
+				if (TypeOfPointer(Expression.GetObject(TEXT("MapProperty")), Whole, Container) && Whole.IsMap()) {
+					TypeMapNode(Node, Whole, FEdGraphPinType::GetPinTypeForTerminalType(Whole.PinValueType));
+				}
 			}
 		} else {
 			/* A pointer to each half, which can come back as the map that holds it */
@@ -2370,8 +2416,11 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 
 		const FUObjectJsonValueExport Pointer = Expression.GetObject(Token == TEXT("EX_SetSet") ? TEXT("SetProperty") : TEXT("InnerProperty"));
 
-		if (FEdGraphPinType Element; TypeOfPointer(Pointer, Element, Container)) {
-			TypeContainerNode(Node, Element, EPinContainerType::Set);
+		{
+			FEdGraphPinType Element;
+			if (TypeOfPointer(Pointer, Element, Container)) {
+				TypeContainerNode(Node, Element, EPinContainerType::Set);
+			}
 		}
 
 		TArray<UEdGraphPin*> Into;
@@ -2436,11 +2485,14 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 			}
 		}
 
-		if (UEdGraphNode* const* Before = Picked.Find(Spelled); Before != nullptr && Graph->Nodes.Contains(*Before)) {
-			if (UK2Node_Select* Again = Cast<UK2Node_Select>(*Before)) {
-				Value.Pin = Again->GetReturnValuePin();
+		{
+			UEdGraphNode* const* Before = Picked.Find(Spelled);
+			if (Before != nullptr && Graph->Nodes.Contains(*Before)) {
+				if (UK2Node_Select* Again = Cast<UK2Node_Select>(*Before)) {
+					Value.Pin = Again->GetReturnValuePin();
 
-				return Value;
+					return Value;
+				}
 			}
 		}
 
@@ -2521,13 +2573,15 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 		 * type: it stops, and a function that does not compile stubs every other function in the
 		 * blueprint. One node nobody could read is not worth the rest of the asset, so it is said
 		 * out loud and left out. */
-		if (const UEdGraphPin* Looks = Node->GetIndexPin();
-			Looks == nullptr || (Looks->LinkedTo.Num() == 0 && Looks->PinType.PinCategory == UEdGraphSchema_K2::PC_Wildcard)) {
-			Unhandled.AddUnique(FString::Printf(TEXT("a Select with nothing to pick by, whose index this build could not read")));
+		{
+			const UEdGraphPin* Looks = Node->GetIndexPin();
+			if (Looks == nullptr || (Looks->LinkedTo.Num() == 0 && Looks->PinType.PinCategory == UEdGraphSchema_K2::PC_Wildcard)) {
+				Unhandled.AddUnique(FString::Printf(TEXT("a Select with nothing to pick by, whose index this build could not read")));
 
-			Graph->RemoveNode(Node);
+				Graph->RemoveNode(Node);
 
-			return Value;
+				return Value;
+			}
 		}
 
 		/* Asked for after the index is wired, since that is what decides how many there are */
@@ -2541,28 +2595,34 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 		 * dropped for not fitting a pin that has no type yet. The script says what it is outright,
 		 * in the local the compiler keeps the untaken case in, so the pins are told before they are
 		 * given anything. Telling one tells the rest, which is the node's own doing. */
-		if (const FUObjectJsonValueExport Untaken = Expression.Has(TEXT("DefaultTerm")) ? Expression.GetObject(TEXT("DefaultTerm")) : FUObjectJsonValueExport(); Untaken.Has(TEXT("Variable")) && Options.Num() > 0) {
-			const FUObjectJsonValueExport Held = Untaken.GetObject(TEXT("Variable"));
+		{
+			const FUObjectJsonValueExport Untaken = Expression.Has(TEXT("DefaultTerm")) ? Expression.GetObject(TEXT("DefaultTerm")) : FUObjectJsonValueExport();
+			if (Untaken.Has(TEXT("Variable")) && Options.Num() > 0) {
+				const FUObjectJsonValueExport Held = Untaken.GetObject(TEXT("Variable"));
 
-			/* Described either beside the variable or as the variable itself.
-			 *
-			 * A local written out in full is its own description: the kind it is, and the enum or
-			 * struct behind it, are on the variable rather than on a property under it. Looked for
-			 * only under one, the other says nothing, the pins are left as wildcards, and a value
-			 * written onto a wildcard is dropped for not fitting a pin that has no type. Which is
-			 * every option a Select picks between by hand: whatever was typed into them is gone and
-			 * the node comes back empty. */
-			const TSharedPtr<FJsonObject> Describes = Held.Has(TEXT("Property"))
-				? Held.GetObject(TEXT("Property")).JsonObject
-				: Held.JsonObject;
+				/* Described either beside the variable or as the variable itself.
+				 *
+				 * A local written out in full is its own description: the kind it is, and the enum or
+				 * struct behind it, are on the variable rather than on a property under it. Looked for
+				 * only under one, the other says nothing, the pins are left as wildcards, and a value
+				 * written onto a wildcard is dropped for not fitting a pin that has no type. Which is
+				 * every option a Select picks between by hand: whatever was typed into them is gone and
+				 * the node comes back empty. */
+				const TSharedPtr<FJsonObject> Describes = Held.Has(TEXT("Property"))
+					? Held.GetObject(TEXT("Property")).JsonObject
+					: Held.JsonObject;
 
-			if (FEdGraphPinType Picking; FBlueprintVariables::GetPinType(Describes, Picking)) {
-				Options[0]->PinType = Picking;
+				{
+					FEdGraphPinType Picking;
+					if (FBlueprintVariables::GetPinType(Describes, Picking)) {
+						Options[0]->PinType = Picking;
 
-				Node->PinTypeChanged(Options[0]);
+						Node->PinTypeChanged(Options[0]);
 
-				/* Asked for again, since being told laid them out afresh */
-				Node->GetOptionPins(Options);
+						/* Asked for again, since being told laid them out afresh */
+						Node->GetOptionPins(Options);
+					}
+				}
 			}
 		}
 
@@ -2596,20 +2656,22 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 		 * stands for is the wire, and the wire converts by itself when it is drawn again, so the one
 		 * thing it was handed is what it hands on. */
 		if (Token == TEXT("EX_CallMath") && Expression.JsonObject.IsValid() && Expression.JsonObject->HasTypedField<EJson::Object>(TEXT("Function"))) {
-			if (const UFunction* Called = ResolveFunction(Expression.GetObject(TEXT("Function")));
-				Called != nullptr && !Called->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_BlueprintPure)) {
-				int32 Taken = 0;
-				bool bReturns = false;
+			{
+				const UFunction* Called = ResolveFunction(Expression.GetObject(TEXT("Function")));
+				if (Called != nullptr && !Called->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_BlueprintPure)) {
+					int32 Taken = 0;
+					bool bReturns = false;
 
-				for (TFieldIterator<FProperty> It(Called); It && It->HasAnyPropertyFlags(CPF_Parm); ++It) {
-					if (It->HasAnyPropertyFlags(CPF_ReturnParm)) bReturns = true;
-					else Taken += It->HasAnyPropertyFlags(CPF_OutParm) ? 2 : 1;
-				}
+					for (TFieldIterator<FProperty> It(Called); It && It->HasAnyPropertyFlags(CPF_Parm); ++It) {
+						if (It->HasAnyPropertyFlags(CPF_ReturnParm)) bReturns = true;
+						else Taken += It->HasAnyPropertyFlags(CPF_OutParm) ? 2 : 1;
+					}
 
-				const TArray<FUObjectJsonValueExport> Given = Expression.Has(TEXT("Parameters")) ? Expression.GetArray(TEXT("Parameters")) : TArray<FUObjectJsonValueExport>();
+					const TArray<FUObjectJsonValueExport> Given = Expression.Has(TEXT("Parameters")) ? Expression.GetArray(TEXT("Parameters")) : TArray<FUObjectJsonValueExport>();
 
-				if (bReturns && Taken == 1 && Given.Num() == 1) {
-					return Read(Given[0]);
+					if (bReturns && Taken == 1 && Given.Num() == 1) {
+						return Read(Given[0]);
+					}
 				}
 			}
 		}
@@ -2822,8 +2884,11 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 		/* Broken on the struct itself rather than the parent that declares the member, since a parent's
 		 * node will not take a child that adds members of its own. */
 		if (Held.Pin != nullptr && Struct != nullptr && Held.Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Struct) {
-			if (UScriptStruct* Holds = Cast<UScriptStruct>(Held.Pin->PinType.PinSubCategoryObject.Get()); Holds != nullptr && Holds != Struct && Holds->IsChildOf(Struct)) {
-				Struct = Holds;
+			{
+				UScriptStruct* Holds = Cast<UScriptStruct>(Held.Pin->PinType.PinSubCategoryObject.Get());
+				if (Holds != nullptr && Holds != Struct && Holds->IsChildOf(Struct)) {
+					Struct = Holds;
+				}
 			}
 		}
 
@@ -2956,7 +3021,10 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 		FValue Held = Read(Inner(Expression));
 
 		if (Held.Pin == nullptr && !Held.Literal.IsEmpty()) {
-			if (const FString Here = FRRedirects::RedirectReference(Held.Literal); !Here.IsEmpty()) Held.Literal = Here;
+			{
+				const FString Here = FRRedirects::RedirectReference(Held.Literal);
+				if (!Here.IsEmpty()) Held.Literal = Here;
+			}
 		}
 
 		return Held;
@@ -3445,25 +3513,28 @@ UK2Node* FBytecodeGraph::PlaceCall(const FUObjectJsonValueExport& Expression, UE
 		Takes.Add(*It);
 	}
 
-	if (const UClass* Owner = Function->GetOwnerClass(); Owner != nullptr && Owner->ClassGeneratedBy != nullptr) {
-		const int32 World = Takes.IndexOfByPredicate([](const FProperty* One) {
-			return One != nullptr && One->GetFName() == TEXT("__WorldContext");
-		});
-
-		if (World != INDEX_NONE) {
-			FProperty* Held = Takes[World];
-
-			Takes.RemoveAt(World);
-
-			/* After everything handed in and before anything handed back, which is where it sits in
-			 * the signature the call was written against */
-			int32 At = Takes.IndexOfByPredicate([](const FProperty* One) {
-				return One != nullptr && One->HasAnyPropertyFlags(CPF_OutParm) && !One->HasAnyPropertyFlags(CPF_ReferenceParm);
+	{
+		const UClass* Owner = Function->GetOwnerClass();
+		if (Owner != nullptr && Owner->ClassGeneratedBy != nullptr) {
+			const int32 World = Takes.IndexOfByPredicate([](const FProperty* One) {
+				return One != nullptr && One->GetFName() == TEXT("__WorldContext");
 			});
 
-			if (At == INDEX_NONE) At = Takes.Num();
+			if (World != INDEX_NONE) {
+				FProperty* Held = Takes[World];
 
-			Takes.Insert(Held, At);
+				Takes.RemoveAt(World);
+
+				/* After everything handed in and before anything handed back, which is where it sits in
+				 * the signature the call was written against */
+				int32 At = Takes.IndexOfByPredicate([](const FProperty* One) {
+					return One != nullptr && One->HasAnyPropertyFlags(CPF_OutParm) && !One->HasAnyPropertyFlags(CPF_ReferenceParm);
+				});
+
+				if (At == INDEX_NONE) At = Takes.Num();
+
+				Takes.Insert(Held, At);
+			}
 		}
 	}
 
@@ -3523,9 +3594,12 @@ UK2Node* FBytecodeGraph::PlaceCall(const FUObjectJsonValueExport& Expression, UE
 			for (const FUObjectJsonValueExport& Held : Value.Has(TEXT("Properties")) ? Value.GetArray(TEXT("Properties")) : TArray<FUObjectJsonValueExport>()) {
 				if (MacroReading::TokenOf(Held) != TEXT("EX_SkipOffsetConst")) continue;
 
-				if (const int32 Resumes = Held.GetInteger(TEXT("Value"), INDEX_NONE); Resumes >= 0) {
-					if (UEdGraphPin* Then = Node->FindPin(UEdGraphSchema_K2::PN_Then, EGPD_Output)) {
-						Jumps.Add(MakeTuple(Then, Resumes));
+				{
+					const int32 Resumes = Held.GetInteger(TEXT("Value"), INDEX_NONE);
+					if (Resumes >= 0) {
+						if (UEdGraphPin* Then = Node->FindPin(UEdGraphSchema_K2::PN_Then, EGPD_Output)) {
+							Jumps.Add(MakeTuple(Then, Resumes));
+						}
 					}
 				}
 
@@ -3561,8 +3635,11 @@ UK2Node* FBytecodeGraph::PlaceCall(const FUObjectJsonValueExport& Expression, UE
 			if (Value.Has(TEXT("Variable"))) {
 				const FUObjectJsonValueExport Variable = Value.GetObject(TEXT("Variable"));
 
-				if (const FString Named = MacroReading::NamedProperty(Variable); !Named.IsEmpty()) {
-					Locals.Add(Named, Pin);
+				{
+					const FString Named = MacroReading::NamedProperty(Variable);
+					if (!Named.IsEmpty()) {
+						Locals.Add(Named, Pin);
+					}
 				}
 			}
 
@@ -3574,37 +3651,40 @@ UK2Node* FBytecodeGraph::PlaceCall(const FUObjectJsonValueExport& Expression, UE
 
 	/* One node with several targets compiles to a call each, back to back. A call matching the one
 	 * just left, taking the same thing from the same place, is that node against one more target. */
-	if (UK2Node_CallFunction* Made = Cast<UK2Node_CallFunction>(Node); Made != nullptr && Target != nullptr && Flow != nullptr && Flow->LinkedTo.Num() == 0 && WayIn(Made) != nullptr) {
-		UK2Node_CallFunction* Before = Cast<UK2Node_CallFunction>(Flow->GetOwningNode());
-		UEdGraphPin* BeforeSelf = Before != nullptr ? Before->FindPin(UEdGraphSchema_K2::PN_Self, EGPD_Input) : nullptr;
+	{
+		UK2Node_CallFunction* Made = Cast<UK2Node_CallFunction>(Node);
+		if (Made != nullptr && Target != nullptr && Flow != nullptr && Flow->LinkedTo.Num() == 0 && WayIn(Made) != nullptr) {
+			UK2Node_CallFunction* Before = Cast<UK2Node_CallFunction>(Flow->GetOwningNode());
+			UEdGraphPin* BeforeSelf = Before != nullptr ? Before->FindPin(UEdGraphSchema_K2::PN_Self, EGPD_Input) : nullptr;
 
-		bool bAgain = Before != nullptr && Before != Made && BeforeSelf != nullptr && BeforeSelf->LinkedTo.Num() > 0
-			&& Before->GetTargetFunction() != nullptr && Before->GetTargetFunction() == Made->GetTargetFunction();
+			bool bAgain = Before != nullptr && Before != Made && BeforeSelf != nullptr && BeforeSelf->LinkedTo.Num() > 0
+				&& Before->GetTargetFunction() != nullptr && Before->GetTargetFunction() == Made->GetTargetFunction();
 
-		for (const UEdGraphPin* Pin : Made->Pins) {
-			if (!bAgain) break;
-			if (Pin == nullptr || Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Exec || Pin->PinName == UEdGraphSchema_K2::PN_Self) continue;
+			for (const UEdGraphPin* Pin : Made->Pins) {
+				if (!bAgain) break;
+				if (Pin == nullptr || Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Exec || Pin->PinName == UEdGraphSchema_K2::PN_Self) continue;
 
-			/* Something it gives back, which a call made against several things cannot */
-			if (Pin->Direction == EGPD_Output) {
-				bAgain = false;
+				/* Something it gives back, which a call made against several things cannot */
+				if (Pin->Direction == EGPD_Output) {
+					bAgain = false;
 
-				break;
+					break;
+				}
+
+				const UEdGraphPin* Same = Before->FindPin(Pin->PinName, EGPD_Input);
+
+				bAgain = Same != nullptr && Same->LinkedTo == Pin->LinkedTo && Same->DefaultValue == Pin->DefaultValue
+					&& Same->DefaultObject == Pin->DefaultObject && Same->DefaultTextValue.IdenticalTo(Pin->DefaultTextValue);
 			}
 
-			const UEdGraphPin* Same = Before->FindPin(Pin->PinName, EGPD_Input);
+			if (bAgain) {
+				Made->BreakAllNodeLinks();
+				Graph->RemoveNode(Made);
 
-			bAgain = Same != nullptr && Same->LinkedTo == Pin->LinkedTo && Same->DefaultValue == Pin->DefaultValue
-				&& Same->DefaultObject == Pin->DefaultObject && Same->DefaultTextValue.IdenticalTo(Pin->DefaultTextValue);
-		}
+				Connect(Target, BeforeSelf);
 
-		if (bAgain) {
-			Made->BreakAllNodeLinks();
-			Graph->RemoveNode(Made);
-
-			Connect(Target, BeforeSelf);
-
-			return Before;
+				return Before;
+			}
 		}
 	}
 
@@ -3702,7 +3782,11 @@ void FBytecodeGraph::ApplyLiteral(UEdGraphPin* Pin, const FString& Literal) {
 	FString Value = Literal;
 
 	/* A whole number, which the bytecode carries as a number and a pin wants without a fraction */
+#if UE4_21_BELOW
+	if (Category == UEdGraphSchema_K2::PC_Int) {
+#else
 	if (Category == UEdGraphSchema_K2::PC_Int || Category == UEdGraphSchema_K2::PC_Int64) {
+#endif
 		Value = FString::Printf(TEXT("%lld"), static_cast<int64>(FCString::Atod(*Literal)));
 	} else if (Category == UEdGraphSchema_K2::PC_Boolean && Literal.IsNumeric()) {
 		/* A bool written as the number it is kept in, which a pin will not take as one */
@@ -3724,7 +3808,7 @@ void FBytecodeGraph::ApplyLiteral(UEdGraphPin* Pin, const FString& Literal) {
 	if (Category == UEdGraphSchema_K2::PC_Text) {
 		FText Words;
 
-		if (FTextStringHelper::ReadFromBuffer(*Value, Words) != nullptr) {
+		if (ReadTextFromBuffer(*Value, Words) != nullptr) {
 			Schema->TrySetDefaultText(*Pin, Words);
 		}
 
@@ -3752,8 +3836,11 @@ void FBytecodeGraph::ApplyLiteral(UEdGraphPin* Pin, const FString& Literal) {
 
 			FString Package = Value;
 
-			if (int32 Named; Package.FindLastChar(TEXT('.'), Named)) {
-				LeftInline(Package, Named);
+			{
+				int32 Named;
+				if (Package.FindLastChar(TEXT('.'), Named)) {
+					LeftInline(Package, Named);
+				}
 			}
 
 			if (Takes != nullptr && !Package.IsEmpty()) {
@@ -3855,11 +3942,14 @@ void FBytecodeGraph::Connect(UEdGraphPin* From, UEdGraphPin* To) {
 	 * something else a reference held one way against a pin that holds it another and a cast
 	 * would not have answered it either. */
 	if (Target != nullptr) {
-		if (const UClass* Already = Cast<UClass>(From->PinType.PinSubCategoryObject.Get()); Already != nullptr && Already->IsChildOf(Target)) {
-			UE_LOG(LogReflectionBytecode, Display, TEXT("\"%s\" is a %s already, so it was not cast to one again"),
-				*From->PinName.ToString(), *Target->GetName());
+		{
+			const UClass* Already = Cast<UClass>(From->PinType.PinSubCategoryObject.Get());
+			if (Already != nullptr && Already->IsChildOf(Target)) {
+				UE_LOG(LogReflectionBytecode, Display, TEXT("\"%s\" is a %s already, so it was not cast to one again"),
+					*From->PinName.ToString(), *Target->GetName());
 
-			return;
+				return;
+			}
 		}
 	}
 
@@ -4005,8 +4095,11 @@ bool FBytecodeGraph::FillStruct(const FUObjectJsonValueExport& Statement, const 
 	/* Or said as the way down to it. One step is a member of the struct itself, which is all a node
 	 * has pins for. */
 	if (Named.IsEmpty()) {
-		if (const TArray<TSharedPtr<FJsonValue>>* Path = nullptr; Held.JsonObject.IsValid() && Held.JsonObject->TryGetArrayField(TEXT("Path"), Path) && Path->Num() == 1) {
-			Named = (*Path)[0]->AsString();
+		{
+			const TArray<TSharedPtr<FJsonValue>>* Path = nullptr;
+			if (Held.JsonObject.IsValid() && Held.JsonObject->TryGetArrayField(TEXT("Path"), Path) && Path->Num() == 1) {
+				Named = (*Path)[0]->AsString();
+			}
 		}
 	}
 
@@ -4028,8 +4121,11 @@ bool FBytecodeGraph::FillStruct(const FUObjectJsonValueExport& Statement, const 
 		UK2Node_SetFieldsInStruct* Setting = nullptr;
 
 		/* Members written one after another are the one node, the way the editor draws them */
-		if (const TPair<UK2Node_SetFieldsInStruct*, int32>* Last = SettingMembers.Find(Into); Last != nullptr && Last->Value == Placing - 1) {
-			Setting = Last->Key;
+		{
+			const TPair<UK2Node_SetFieldsInStruct*, int32>* Last = SettingMembers.Find(Into);
+			if (Last != nullptr && Last->Value == Placing - 1) {
+				Setting = Last->Key;
+			}
 		}
 
 		if (Setting == nullptr) {
@@ -4076,8 +4172,11 @@ bool FBytecodeGraph::FillStruct(const FUObjectJsonValueExport& Statement, const 
 	/* One node for the whole struct, found again by what it hands out */
 	UK2Node_MakeStruct* Node = nullptr;
 
-	if (UEdGraphPin** Already = Locals.Find(Into); Already != nullptr && *Already != nullptr) {
-		Node = Cast<UK2Node_MakeStruct>((*Already)->GetOwningNode());
+	{
+		UEdGraphPin** Already = Locals.Find(Into);
+		if (Already != nullptr && *Already != nullptr) {
+			Node = Cast<UK2Node_MakeStruct>((*Already)->GetOwningNode());
+		}
 	}
 
 	if (Node == nullptr) {
@@ -4246,74 +4345,76 @@ bool FBytecodeGraph::Place(const FUObjectJsonValueExport& Statement) {
 		}
 
 		/* Written into something else's member, drawn as a write made against that target */
-		if (const FString Upon = MacroReading::TokenOf(Variable);
-			Upon == TEXT("EX_Context") || Upon == TEXT("EX_Context_FailSilent") || Upon == TEXT("EX_ClassContext")) {
-			const FUObjectJsonValueExport Inner = Variable.GetObject(TEXT("ContextExpression"));
+		{
+			const FString Upon = MacroReading::TokenOf(Variable);
+			if (Upon == TEXT("EX_Context") || Upon == TEXT("EX_Context_FailSilent") || Upon == TEXT("EX_ClassContext")) {
+				const FUObjectJsonValueExport Inner = Variable.GetObject(TEXT("ContextExpression"));
 
-			if (Inner.Has(TEXT("Token")) && Inner.GetString(TEXT("Token")).EndsWith(TEXT("Variable"))) {
-				const FUObjectJsonValueExport Held = Inner.GetObject(TEXT("Variable"));
+				if (Inner.Has(TEXT("Token")) && Inner.GetString(TEXT("Token")).EndsWith(TEXT("Variable"))) {
+					const FUObjectJsonValueExport Held = Inner.GetObject(TEXT("Variable"));
 
-				const FString Member = MacroReading::NamedProperty(Held);
-				FString Owner;
+					const FString Member = MacroReading::NamedProperty(Held);
+					FString Owner;
 
-				/* Whose member it is, which says where the graph looks the name up */
-				if (Held.Has(TEXT("ResolvedOwner"))) {
-					FString Unused;
-					SplitReference(Held.GetObject(TEXT("ResolvedOwner")), Owner, Unused);
-				} else if (Held.Has(TEXT("ObjectName"))) {
-					FString Unused;
-					SplitReference(Held, Owner, Unused);
-				} else if (Held.Has(TEXT("Owner"))) {
-					/* A member a blueprint declared names the class that holds it beside it */
-					FString Unused;
-					SplitReference(Held.GetObject(TEXT("Owner")), Owner, Unused);
-				} else if (Held.Has(TEXT("Outer"))) {
-					/* Older builds wrote a property out as an object of its own, held by its class */
-					FString Unused;
-					SplitReference(Held.GetObject(TEXT("Outer")), Owner, Unused);
-				}
-
-				UClass* On = Owner.IsEmpty() ? nullptr : const_cast<UClass*>(FindClassByType(Owner));
-
-				/* A blueprint's class is only here once something has asked for it */
-				if (On == nullptr && !Owner.IsEmpty()) {
-					if (Held.Has(TEXT("Owner"))) {
-						BringInClass(Held.GetObject(TEXT("Owner")));
+					/* Whose member it is, which says where the graph looks the name up */
+					if (Held.Has(TEXT("ResolvedOwner"))) {
+						FString Unused;
+						SplitReference(Held.GetObject(TEXT("ResolvedOwner")), Owner, Unused);
+					} else if (Held.Has(TEXT("ObjectName"))) {
+						FString Unused;
+						SplitReference(Held, Owner, Unused);
+					} else if (Held.Has(TEXT("Owner"))) {
+						/* A member a blueprint declared names the class that holds it beside it */
+						FString Unused;
+						SplitReference(Held.GetObject(TEXT("Owner")), Owner, Unused);
 					} else if (Held.Has(TEXT("Outer"))) {
-						BringInClass(Held.GetObject(TEXT("Outer")));
+						/* Older builds wrote a property out as an object of its own, held by its class */
+						FString Unused;
+						SplitReference(Held.GetObject(TEXT("Outer")), Owner, Unused);
 					}
 
-					On = const_cast<UClass*>(FindClassByType(Owner));
-				}
+					UClass* On = Owner.IsEmpty() ? nullptr : const_cast<UClass*>(FindClassByType(Owner));
 
-				/* Read after the name, since reading it lays down whatever works the target out */
-				const FValue Target = On != nullptr && !Member.IsEmpty()
-					? Read(Variable.GetObject(TEXT("ObjectExpression")))
-					: FValue();
+					/* A blueprint's class is only here once something has asked for it */
+					if (On == nullptr && !Owner.IsEmpty()) {
+						if (Held.Has(TEXT("Owner"))) {
+							BringInClass(Held.GetObject(TEXT("Owner")));
+						} else if (Held.Has(TEXT("Outer"))) {
+							BringInClass(Held.GetObject(TEXT("Outer")));
+						}
 
-				/* The target can be a local only written further down the list, which is tied up at the end with the
-				 * other values written later rather than leaving the write, and everything worked out for it, out. */
-				if (Target.Pin != nullptr || !Target.Wanted.IsEmpty()) {
-					if (UFunction* Setter = SetterFor(On, Member)) {
-						return CallSetter(Setter, Target);
+						On = const_cast<UClass*>(FindClassByType(Owner));
 					}
 
-					UK2Node_VariableSet* Node = AddNode<UK2Node_VariableSet>();
+					/* Read after the name, since reading it lays down whatever works the target out */
+					const FValue Target = On != nullptr && !Member.IsEmpty()
+						? Read(Variable.GetObject(TEXT("ObjectExpression")))
+						: FValue();
 
-					Node->VariableReference.SetExternalMember(*Member, On);
-					Node->AllocateDefaultPins();
+					/* The target can be a local only written further down the list, which is tied up at the end with the
+					 * other values written later rather than leaving the write, and everything worked out for it, out. */
+					if (Target.Pin != nullptr || !Target.Wanted.IsEmpty()) {
+						if (UFunction* Setter = SetterFor(On, Member)) {
+							return CallSetter(Setter, Target);
+						}
 
-					Give(Target, Node->FindPin(UEdGraphSchema_K2::PN_Self, EGPD_Input));
+						UK2Node_VariableSet* Node = AddNode<UK2Node_VariableSet>();
 
-					if (UEdGraphPin* Pin = Node->FindPin(*Member, EGPD_Input)) {
-						Give(Expression, Pin);
+						Node->VariableReference.SetExternalMember(*Member, On);
+						Node->AllocateDefaultPins();
+
+						Give(Target, Node->FindPin(UEdGraphSchema_K2::PN_Self, EGPD_Input));
+
+						if (UEdGraphPin* Pin = Node->FindPin(*Member, EGPD_Input)) {
+							Give(Expression, Pin);
+						}
+
+						ChainExecution(Node);
+
+						Placed++;
+
+						return true;
 					}
-
-					ChainExecution(Node);
-
-					Placed++;
-
-					return true;
 				}
 			}
 		}
@@ -4477,9 +4578,11 @@ bool FBytecodeGraph::Place(const FUObjectJsonValueExport& Statement) {
 	 * is once it has been compiled. */
 	if (Token == TEXT("EX_PushExecutionFlow")) {
 		/* Pushed so that ending a thread ends the function, which is nobody's sequence. */
-		if (const int32 Ends = MacroReading::IndexOfAddress(Statements, Statement.GetInteger(TEXT("PushingAddress"), -1));
-			Statements.IsValidIndex(Ends) && MacroReading::TokenOf(Statements[Ends]) == TEXT("EX_Return")) {
-			return true;
+		{
+			const int32 Ends = MacroReading::IndexOfAddress(Statements, Statement.GetInteger(TEXT("PushingAddress"), -1));
+			if (Statements.IsValidIndex(Ends) && MacroReading::TokenOf(Statements[Ends]) == TEXT("EX_Return")) {
+				return true;
+			}
 		}
 
 		UK2Node_ExecutionSequence* Node = AddNode<UK2Node_ExecutionSequence>();
@@ -4514,28 +4617,34 @@ bool FBytecodeGraph::Place(const FUObjectJsonValueExport& Statement) {
 		 * A cast writes whether it worked into a local and the run tests it, and read as written
 		 * that is a branch on a bool the graph has no pin for. There is no branch: the cast has a
 		 * way out for either answer, and this says where the one it did not take leads. */
-		if (const FValue Asked = Read(Statement.GetObject(TEXT("BooleanExpression"))); Asked.Pin != nullptr) {
-			if (UK2Node_DynamicCast* Cast = ::Cast<UK2Node_DynamicCast>(Asked.Pin->GetOwningNode()); Cast != nullptr && !Cast->IsNodePure()) {
-				if (Token == TEXT("EX_JumpIfNot")) {
-					Jumps.Add(MakeTuple(Cast->GetInvalidCastPin(), Statement.GetInteger(TEXT("CodeOffset"), -1)));
+		{
+			const FValue Asked = Read(Statement.GetObject(TEXT("BooleanExpression")));
+			if (Asked.Pin != nullptr) {
+				{
+					UK2Node_DynamicCast* Cast = ::Cast<UK2Node_DynamicCast>(Asked.Pin->GetOwningNode());
+					if (Cast != nullptr && !Cast->IsNodePure()) {
+						if (Token == TEXT("EX_JumpIfNot")) {
+							Jumps.Add(MakeTuple(Cast->GetInvalidCastPin(), Statement.GetInteger(TEXT("CodeOffset"), -1)));
+						}
+
+						/* And the run carries on the way it worked, which it already does */
+						Placed++;
+
+						return true;
+					}
 				}
 
-				/* And the run carries on the way it worked, which it already does */
-				Placed++;
+				/* Asking whether a row was there, which the node that read it already answers the same
+				 * way: the run carries on through Row Found, and this says where Row Not Found leads */
+				if (UK2Node_GetDataTableRow* Row = ::Cast<UK2Node_GetDataTableRow>(Asked.Pin->GetOwningNode())) {
+					if (Token == TEXT("EX_JumpIfNot")) {
+						Jumps.Add(MakeTuple(Row->GetRowNotFoundPin(), Statement.GetInteger(TEXT("CodeOffset"), -1)));
+					}
 
-				return true;
-			}
+					Placed++;
 
-			/* Asking whether a row was there, which the node that read it already answers the same
-			 * way: the run carries on through Row Found, and this says where Row Not Found leads */
-			if (UK2Node_GetDataTableRow* Row = ::Cast<UK2Node_GetDataTableRow>(Asked.Pin->GetOwningNode())) {
-				if (Token == TEXT("EX_JumpIfNot")) {
-					Jumps.Add(MakeTuple(Row->GetRowNotFoundPin(), Statement.GetInteger(TEXT("CodeOffset"), -1)));
+					return true;
 				}
-
-				Placed++;
-
-				return true;
 			}
 		}
 
@@ -4632,8 +4741,11 @@ bool FBytecodeGraph::Place(const FUObjectJsonValueExport& Statement) {
 			if (bStacks && (Flow != nullptr || bGoneTo)) {
 				UK2Node_FunctionResult* Node = NewReturn();
 
-				if (UEdGraphPin* In = WayIn(Node); In != nullptr && Address >= 0) {
-					Entries.Add(Address, In);
+				{
+					UEdGraphPin* In = WayIn(Node);
+					if (In != nullptr && Address >= 0) {
+						Entries.Add(Address, In);
+					}
 				}
 
 				/* Only jumped to, which the jumps tie up once everything is laid down */
@@ -4714,8 +4826,11 @@ bool FBytecodeGraph::Place(const FUObjectJsonValueExport& Statement) {
 			const FUObjectJsonValueExport Into = Statement.GetObject(TEXT("Delegate"));
 
 			if (Into.Has(TEXT("Variable"))) {
-				if (const FString Name = MacroReading::NamedProperty(Into.GetObject(TEXT("Variable"))); !Name.IsEmpty() && Node->GetDelegateOutPin() != nullptr) {
-					Locals.Add(Name, Node->GetDelegateOutPin());
+				{
+					const FString Name = MacroReading::NamedProperty(Into.GetObject(TEXT("Variable")));
+					if (!Name.IsEmpty() && Node->GetDelegateOutPin() != nullptr) {
+						Locals.Add(Name, Node->GetDelegateOutPin());
+					}
 				}
 			}
 		}
@@ -4803,8 +4918,11 @@ bool FBytecodeGraph::Place(const FUObjectJsonValueExport& Statement) {
 			const FUObjectJsonValueExport Into = Statement.GetObject(TEXT("AssigningProperty"));
 
 			if (Into.Has(TEXT("Variable"))) {
-				if (const FString Name = MacroReading::NamedProperty(Into.GetObject(TEXT("Variable"))); !Name.IsEmpty()) {
-					Locals.Add(Name, Built.Pin);
+				{
+					const FString Name = MacroReading::NamedProperty(Into.GetObject(TEXT("Variable")));
+					if (!Name.IsEmpty()) {
+						Locals.Add(Name, Built.Pin);
+					}
 				}
 			}
 		}
@@ -4820,8 +4938,11 @@ bool FBytecodeGraph::Place(const FUObjectJsonValueExport& Statement) {
 			const FUObjectJsonValueExport Into = Statement.GetObject(TEXT("MapProperty"));
 
 			if (Into.Has(TEXT("Variable"))) {
-				if (const FString Name = MacroReading::NamedProperty(Into.GetObject(TEXT("Variable"))); !Name.IsEmpty()) {
-					Locals.Add(Name, Built.Pin);
+				{
+					const FString Name = MacroReading::NamedProperty(Into.GetObject(TEXT("Variable")));
+					if (!Name.IsEmpty()) {
+						Locals.Add(Name, Built.Pin);
+					}
 				}
 			}
 		}
@@ -4838,8 +4959,11 @@ bool FBytecodeGraph::Place(const FUObjectJsonValueExport& Statement) {
 			const FUObjectJsonValueExport Into = Statement.GetObject(TEXT("SetProperty"));
 
 			if (Into.Has(TEXT("Variable"))) {
-				if (const FString Name = MacroReading::NamedProperty(Into.GetObject(TEXT("Variable"))); !Name.IsEmpty()) {
-					Locals.Add(Name, Built.Pin);
+				{
+					const FString Name = MacroReading::NamedProperty(Into.GetObject(TEXT("Variable")));
+					if (!Name.IsEmpty()) {
+						Locals.Add(Name, Built.Pin);
+					}
 				}
 			}
 		}
@@ -4940,7 +5064,10 @@ int32 FBytecodeGraph::DeclareLocals() {
 
 		/* What a function takes and gives back is its signature, written on the entry node when the
 		 * graph was made. Declaring it again would shadow the parameter with a local of that name. */
-		if (bool bGivenBack; FBlueprintGraphs::IsParameter(Local.JsonObject, bGivenBack)) continue;
+		{
+			bool bGivenBack;
+			if (FBlueprintGraphs::IsParameter(Local.JsonObject, bGivenBack)) continue;
+		}
 
 		const FString Name = Local.GetString(TEXT("Name"));
 
@@ -4997,8 +5124,11 @@ namespace {
 
 			if (Object->TryGetObjectField(TEXT("Variable"), Named) && Named != nullptr && (*Named).IsValid()) {
 				/* Asked the way everything else asks what a local is called. */
-				if (const FString Name = MacroReading::NamedProperty(FUObjectJsonValueExport(*Named)); !Name.IsEmpty()) {
-					Out.Add(Name);
+				{
+					const FString Name = MacroReading::NamedProperty(FUObjectJsonValueExport(*Named));
+					if (!Name.IsEmpty()) {
+						Out.Add(Name);
+					}
 				}
 			}
 		}
@@ -5335,8 +5465,11 @@ void FBytecodeGraph::FindConstants() {
 
 		if (Token != TEXT("EX_JumpIfNot") && Token != TEXT("EX_PopExecutionFlowIfNot")) continue;
 
-		if (const FString Asked = MacroReading::ReadFrom(Statement.GetObject(TEXT("BooleanExpression"))); Asked.StartsWith(TEXT("Temp_"))) {
-			TestedScratch.Add(Asked);
+		{
+			const FString Asked = MacroReading::ReadFrom(Statement.GetObject(TEXT("BooleanExpression")));
+			if (Asked.StartsWith(TEXT("Temp_"))) {
+				TestedScratch.Add(Asked);
+			}
 		}
 	}
 
@@ -5496,8 +5629,11 @@ void FBytecodeGraph::FindMacros() {
 			for (const int32 Inside : Match.Internal) {
 				if (!Statements.IsValidIndex(Inside)) continue;
 
-				if (const FString Kept = MacroReading::WrittenTo(Statements[Inside]); !Kept.IsEmpty() && !Match.ByReference.Contains(Kept)) {
-					Owned.Add(Kept);
+				{
+					const FString Kept = MacroReading::WrittenTo(Statements[Inside]);
+					if (!Kept.IsEmpty() && !Match.ByReference.Contains(Kept)) {
+						Owned.Add(Kept);
+					}
 				}
 			}
 
@@ -6224,10 +6360,13 @@ int32 FBytecodeGraph::Build() {
 	for (const TPair<UEdGraphPin*, FString>& One : Later) {
 		if (One.Key == nullptr || One.Key->LinkedTo.Num() > 0) continue;
 
-		if (UEdGraphPin** Held = Locals.Find(One.Value); Held != nullptr && *Held != nullptr) {
-			Connect(*Held, One.Key);
+		{
+			UEdGraphPin** Held = Locals.Find(One.Value);
+			if (Held != nullptr && *Held != nullptr) {
+				Connect(*Held, One.Key);
 
-			continue;
+				continue;
+			}
 		}
 
 		/* A struct made with nothing set on it.

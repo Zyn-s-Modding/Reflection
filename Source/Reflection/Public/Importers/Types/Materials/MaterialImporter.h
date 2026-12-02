@@ -12,6 +12,9 @@ public:
 private:
 	/* Rebuilt over a material the editor already had loaded, rather than made new */
 	bool bReplacingLoaded = false;
+
+	/* The graph came from Mirror's rebuild rather than the export's own expression list */
+	bool bUsedReconstruction = false;
 };
 
 REGISTER_IMPORTER(IMaterialImporter, {

@@ -20,6 +20,8 @@
 inline void SetStaticMeshUVChannelCount(FMeshDescription& MeshDescription, const int32 Count) {
 #if ENGINE_UE5
 	MeshDescription.VertexInstanceAttributes().SetAttributeChannelCount(MeshAttribute::VertexInstance::TextureCoordinate, Count);
+#elif UE4_21_BELOW
+	MeshDescription.VertexInstanceAttributes().SetAttributeIndexCount<FVector2D>(MeshAttribute::VertexInstance::TextureCoordinate, Count);
 #else
 	MeshDescription.VertexInstanceAttributes().GetAttributesRef<FVector2D>(MeshAttribute::VertexInstance::TextureCoordinate).SetNumIndices(Count);
 #endif
@@ -187,7 +189,11 @@ bool IStaticMeshImporter::Import() {
 	if (BuiltLods == 0) return Abandon();
 
 	/* The build asserts on a mesh whose first LOD has no description */
+#if UE4_21_BELOW
+	if (GetMeshDescriptionOf(StaticMesh, 0) == nullptr) {
+#else
 	if (!StaticMesh->IsMeshDescriptionValid(0)) {
+#endif
 		FImportIssues::Report(EImportIssue::Data, TEXT("No geometry for LOD 0"), TEXT("The mesh build requires it. A Nanite only mesh keeps its geometry in the Nanite stream, which is the usual reason."));
 
 		return Abandon();
@@ -205,61 +211,70 @@ bool IStaticMeshImporter::Import() {
 	/* Nanite is a 5.0 idea and a mesh before that has nowhere to be told it is one. The stream is
 	 * still in the export either way; there is simply nothing here that draws it. */
 #if ENGINE_UE5
-	if (const FUObjectJsonValueExport Nanite = FUObjectJsonValueExport(GetAssetExport()).GetObject(TEXT("RenderData")).GetObject(TEXT("NaniteResources")); Nanite.JsonObject.IsValid()) {
-		if (const int32 Clusters = Nanite.GetInteger(TEXT("NumClusters"), 0); Clusters > 0) {
-			StaticMesh->NaniteSettings.bEnabled = true;
+	{
+		const FUObjectJsonValueExport Nanite = FUObjectJsonValueExport(GetAssetExport()).GetObject(TEXT("RenderData")).GetObject(TEXT("NaniteResources"));
+		if (Nanite.JsonObject.IsValid()) {
+			{
+				const int32 Clusters = Nanite.GetInteger(TEXT("NumClusters"), 0);
+				if (Clusters > 0) {
+					StaticMesh->NaniteSettings.bEnabled = true;
 
-			/* Kept as finely as it was, where the cook says. Left alone otherwise, since the
-			 * engine's own default is not a number either. */
-			if (Nanite.Has(TEXT("PositionPrecision"))) {
-				StaticMesh->NaniteSettings.PositionPrecision = Nanite.GetInteger(TEXT("PositionPrecision"), StaticMesh->NaniteSettings.PositionPrecision);
-			}
+					/* Kept as finely as it was, where the cook says. Left alone otherwise, since the
+					 * engine's own default is not a number either. */
+					if (Nanite.Has(TEXT("PositionPrecision"))) {
+						StaticMesh->NaniteSettings.PositionPrecision = Nanite.GetInteger(TEXT("PositionPrecision"), StaticMesh->NaniteSettings.PositionPrecision);
+					}
 
-			/* How precisely a nanite normal is kept is a 5.2 setting */
-#if UE5_2_BEYOND
-			if (Nanite.Has(TEXT("NormalPrecision"))) {
-				StaticMesh->NaniteSettings.NormalPrecision = Nanite.GetInteger(TEXT("NormalPrecision"), StaticMesh->NaniteSettings.NormalPrecision);
-			}
-#endif
+					/* How precisely a nanite normal is kept is a 5.2 setting */
+		#if UE5_2_BEYOND
+					if (Nanite.Has(TEXT("NormalPrecision"))) {
+						StaticMesh->NaniteSettings.NormalPrecision = Nanite.GetInteger(TEXT("NormalPrecision"), StaticMesh->NaniteSettings.NormalPrecision);
+					}
+		#endif
 
-			/* The fallback the cook kept was dropped above, so the build has to make one as large as it was.
-			 * Where the mesh is not drawn as Nanite, the mobile renderer included, that is what is drawn. */
-			if (NaniteSourceTriangles > 0 && CookedFallbackTriangles > 0) {
-#if UE5_3_BEYOND
-				StaticMesh->NaniteSettings.FallbackTarget = ENaniteFallbackTarget::PercentTriangles;
-#endif
-				StaticMesh->NaniteSettings.FallbackPercentTriangles = FMath::Clamp(static_cast<float>(CookedFallbackTriangles) / NaniteSourceTriangles, 0.0f, 1.0f);
-			}
+					/* The fallback the cook kept was dropped above, so the build has to make one as large as it was.
+					 * Where the mesh is not drawn as Nanite, the mobile renderer included, that is what is drawn. */
+					if (NaniteSourceTriangles > 0 && CookedFallbackTriangles > 0) {
+		#if UE5_3_BEYOND
+						StaticMesh->NaniteSettings.FallbackTarget = ENaniteFallbackTarget::PercentTriangles;
+		#endif
+						StaticMesh->NaniteSettings.FallbackPercentTriangles = FMath::Clamp(static_cast<float>(CookedFallbackTriangles) / NaniteSourceTriangles, 0.0f, 1.0f);
+					}
 
-			/* Whether what it was built from is the mesh or the fallback.
-			 *
-			 * The cluster stream is readable, and where it was read the geometry beside it is the
-			 * mesh itself. Where it was not an older Cloud, or a stream this build cannot make
-			 * sense of what is left is the fallback the cook keeps for where Nanite will not
-			 * draw, which is cut down from what somebody modelled. Nanite built from that is a
-			 * Nanite mesh, and it is not the one the game shipped, which is worth saying. */
-			bool bReadBack = false;
+					/* Whether what it was built from is the mesh or the fallback.
+					 *
+					 * The cluster stream is readable, and where it was read the geometry beside it is the
+					 * mesh itself. Where it was not an older Cloud, or a stream this build cannot make
+					 * sense of what is left is the fallback the cook keeps for where Nanite will not
+					 * draw, which is cut down from what somebody modelled. Nanite built from that is a
+					 * Nanite mesh, and it is not the one the game shipped, which is worth saying. */
+					bool bReadBack = false;
 
-			for (const TSharedPtr<FJsonValue>& LodValue : *Lods) {
-				const FUObjectJsonValueExport One = LodValue;
+					for (const TSharedPtr<FJsonValue>& LodValue : *Lods) {
+						const FUObjectJsonValueExport One = LodValue;
 
-				if (One.JsonObject.IsValid() && One.JsonObject->HasField(TEXT("nanite")) && One.GetBool(TEXT("nanite"))) {
-					bReadBack = true;
+						if (One.JsonObject.IsValid() && One.JsonObject->HasField(TEXT("nanite")) && One.GetBool(TEXT("nanite"))) {
+							bReadBack = true;
 
-					break;
-				}
-			}
+							break;
+						}
+					}
 
-			UE_LOG(LogReflection, Display, TEXT("\"%s\" was Nanite over %d cluster(s), and its geometry was %s"),
-				*GetAssetName(), Clusters, bReadBack ? TEXT("read back out of the stream") : TEXT("taken from the fallback"));
+					UE_LOG(LogReflection, Display, TEXT("\"%s\" was Nanite over %d cluster(s), and its geometry was %s"),
+						*GetAssetName(), Clusters, bReadBack ? TEXT("read back out of the stream") : TEXT("taken from the fallback"));
 
-			if (!bReadBack) {
-				if (const int32 Triangles = Nanite.GetInteger(TEXT("NumInputTriangles"), 0); Triangles > 0) {
-					FImportIssues::Report(
-						EImportIssue::Data,
-						TEXT("Nanite was built from the fallback"),
-						FString::Printf(TEXT("'%s' was Nanite over %d triangle(s), and the cluster stream was not read back, so Nanite is built here from the fallback the cook kept beside it, which is a cut-down mesh. A Cloud that reads the stream gives the mesh itself."), *GetAssetName(), Triangles)
-					);
+					if (!bReadBack) {
+						{
+							const int32 Triangles = Nanite.GetInteger(TEXT("NumInputTriangles"), 0);
+							if (Triangles > 0) {
+								FImportIssues::Report(
+									EImportIssue::Data,
+									TEXT("Nanite was built from the fallback"),
+									FString::Printf(TEXT("'%s' was Nanite over %d triangle(s), and the cluster stream was not read back, so Nanite is built here from the fallback the cook kept beside it, which is a cut-down mesh. A Cloud that reads the stream gives the mesh itself."), *GetAssetName(), Triangles)
+								);
+							}
+						}
+					}
 				}
 			}
 		}
@@ -399,7 +414,7 @@ bool IStaticMeshImporter::BuildLod(UStaticMesh* StaticMesh, const FUObjectJsonVa
 		StaticMesh->AddSourceModel();
 	}
 
-	FMeshDescription* MeshDescription = StaticMesh->CreateMeshDescription(LodIndex);
+	FMeshDescription* MeshDescription = CreateMeshDescriptionOf(StaticMesh, LodIndex);
 	if (MeshDescription == nullptr) return false;
 
 	MeshDescription->Empty();
@@ -498,7 +513,7 @@ bool IStaticMeshImporter::BuildLod(UStaticMesh* StaticMesh, const FUObjectJsonVa
 
 			if (Corners.Num() != 3) continue;
 
-			MeshDescription->CreatePolygon(GroupID, Corners);
+			CreateMeshPolygon(*MeshDescription, GroupID, Corners);
 
 			BuiltTriangles++;
 		}
@@ -547,7 +562,7 @@ bool IStaticMeshImporter::BuildLod(UStaticMesh* StaticMesh, const FUObjectJsonVa
 	MeshDescription->TriangulateMesh();
 #endif
 
-	StaticMesh->CommitMeshDescription(LodIndex);
+	CommitMeshDescriptionOf(StaticMesh, LodIndex);
 
 	return true;
 }

@@ -148,12 +148,18 @@ struct FDoOnceMacro final : FMacroPattern {
 
 			Inside.Add(AddressOf(Statements[Look]));
 
-			if (const int32 Marked = Next(Look); Marked != INDEX_NONE && IsLet(TokenOf(Statements[Marked])) && WrittenTo(Statements[Marked]) == Reached) {
-				Inside.Add(AddressOf(Statements[Marked]));
+			{
+				const int32 Marked = Next(Look);
+				if (Marked != INDEX_NONE && IsLet(TokenOf(Statements[Marked])) && WrittenTo(Statements[Marked]) == Reached) {
+					Inside.Add(AddressOf(Statements[Marked]));
 
-				/* And ends the thread, which is the macro's and nobody else's */
-				if (const int32 Done = Next(Marked); Done != INDEX_NONE && TokenOf(Statements[Done]) == TEXT("EX_PopExecutionFlow")) {
-					Inside.Add(AddressOf(Statements[Done]));
+					/* And ends the thread, which is the macro's and nobody else's */
+					{
+						const int32 Done = Next(Marked);
+						if (Done != INDEX_NONE && TokenOf(Statements[Done]) == TEXT("EX_PopExecutionFlow")) {
+							Inside.Add(AddressOf(Statements[Done]));
+						}
+					}
 				}
 			}
 

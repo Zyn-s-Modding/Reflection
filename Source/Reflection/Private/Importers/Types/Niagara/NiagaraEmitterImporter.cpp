@@ -1,6 +1,11 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Niagara/NiagaraEmitterImporter.h"
+#include "Engine/Compatibility.h"
+
+/* Niagara as it shipped from 4.22 on; the experimental plugin before that is shaped too differently */
+#if !UE4_21_BELOW
+
 #include "Importers/Types/Niagara/NiagaraGraphs.h"
 #include "Importers/Types/Niagara/NiagaraSystemImporter.h"
 #include "Importers/Types/Niagara/NiagaraVersions.h"
@@ -204,7 +209,10 @@ void INiagaraEmitterImporter::RestoreVersions(UObject* Asset, FUObjectExportCont
 	TArray<FNiagaraVersion> Versions = FNiagaraVersions::All(Asset);
 
 	if (Versions.Num() == 0) {
-		if (const FNiagaraVersion Made = FNiagaraVersions::Only(Asset); Made.IsValid()) Versions.Add(Made);
+		{
+			const FNiagaraVersion Made = FNiagaraVersions::Only(Asset);
+			if (Made.IsValid()) Versions.Add(Made);
+		}
 	}
 
 	if (Versions.Num() == 0 && FindFProperty<FStructProperty>(Asset->GetClass(), TEXT("SpawnScriptProps")) != nullptr) {
@@ -497,3 +505,11 @@ void INiagaraEmitterImporter::Validate(UObject* Asset) const {
 	UE_LOG(LogReflection, Display, TEXT("\"%s\" has %d of %d version(s) whole"),
 		*GetAssetName(), Whole, Versions.Num());
 }
+
+#else
+/* The importer is still registered, so the type is claimed, but nothing is imported */
+bool INiagaraEmitterImporter::Import() { return false; }
+void INiagaraEmitterImporter::Prepare(UObject*) const {}
+void INiagaraEmitterImporter::Repair(UObject*) const {}
+void INiagaraEmitterImporter::Validate(UObject*) const {}
+#endif

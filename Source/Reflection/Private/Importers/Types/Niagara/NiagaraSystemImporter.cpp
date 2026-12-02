@@ -1,6 +1,11 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Niagara/NiagaraSystemImporter.h"
+#include "Engine/Compatibility.h"
+
+/* Niagara as it shipped from 4.22 on; the experimental plugin before that is shaped too differently */
+#if !UE4_21_BELOW
+
 
 #include "Engine/EngineUtilities.h"
 #include "Importers/Types/Niagara/NiagaraCookedCache.h"
@@ -37,8 +42,11 @@ namespace {
 	bool RestoreEmitterHandles(UNiagaraSystem* System, FUObjectExportContainer* Container) {
 		TArray<UNiagaraEmitter*> Owned;
 		for (FUObjectExport* Export : Container->Exports) {
-			if (UNiagaraEmitter* Emitter = Cast<UNiagaraEmitter>(Export->Object); Emitter != nullptr && Emitter->GetOuter() == System) {
-				Owned.Add(Emitter);
+			{
+				UNiagaraEmitter* Emitter = Cast<UNiagaraEmitter>(Export->Object);
+				if (Emitter != nullptr && Emitter->GetOuter() == System) {
+					Owned.Add(Emitter);
+				}
 			}
 		}
 
@@ -438,3 +446,8 @@ bool INiagaraSystemImporter::RestoreSystem(UNiagaraSystem* System) const {
 #endif
 	return true;
 }
+
+#else
+/* The importer is still registered, so the type is claimed, but nothing is imported */
+bool INiagaraSystemImporter::Import() { return false; }
+#endif

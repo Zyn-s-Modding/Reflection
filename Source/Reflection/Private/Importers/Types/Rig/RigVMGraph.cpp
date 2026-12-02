@@ -1,6 +1,7 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Rig/RigVMGraph.h"
+#include "Engine/Compatibility.h" /* LeftInline and friends */
 
 #if REFLECTION_CONTROL_RIG
 
@@ -233,29 +234,34 @@ bool FRigVMGraphReconstruction::Build(const FUObjectJsonValueExport& VirtualMach
 
 	/* The cooked registry's own entry for each function: the struct behind it and its arguments */
 	const TArray<TSharedPtr<FJsonValue>>* CookedFunctions = nullptr;
-	if (const TSharedPtr<FJsonObject>* CookedRegistry = nullptr;
-		VirtualMachine.JsonObject->TryGetObjectField(TEXT("LocalizedRegistry"), CookedRegistry)
-		&& (*CookedRegistry)->TryGetArrayField(TEXT("Functions"), CookedFunctions)) {
-		for (const TSharedPtr<FJsonValue>& Entry : *CookedFunctions) {
-			const TSharedPtr<FJsonObject> CookedFunction = Entry.IsValid() ? Entry->AsObject() : nullptr;
-			if (!CookedFunction.IsValid()) continue;
+	{
+		const TSharedPtr<FJsonObject>* CookedRegistry = nullptr;
+		if (VirtualMachine.JsonObject->TryGetObjectField(TEXT("LocalizedRegistry"), CookedRegistry)
+			&& (*CookedRegistry)->TryGetArrayField(TEXT("Functions"), CookedFunctions)) {
+			for (const TSharedPtr<FJsonValue>& Entry : *CookedFunctions) {
+				const TSharedPtr<FJsonObject> CookedFunction = Entry.IsValid() ? Entry->AsObject() : nullptr;
+				if (!CookedFunction.IsValid()) continue;
 
-			const FString Name = CookedFunction->GetStringField(TEXT("Name"));
+				const FString Name = CookedFunction->GetStringField(TEXT("Name"));
 
-			/* "Class'RigUnit_X'" in "/Script/Module" is /Script/Module.RigUnit_X */
-			if (const TSharedPtr<FJsonObject>* Struct = nullptr; CookedFunction->TryGetObjectField(TEXT("Struct"), Struct)) {
-				FString StructName;
-				if ((*Struct)->GetStringField(TEXT("ObjectName")).Split(TEXT("'"), nullptr, &StructName)) StructName.LeftChopInline(1);
-				if (!StructName.IsEmpty()) {
-					CookedStructs.Add(Name, (*Struct)->GetStringField(TEXT("ObjectPath")) + TEXT(".") + StructName);
+				/* "Class'RigUnit_X'" in "/Script/Module" is /Script/Module.RigUnit_X */
+				{
+					const TSharedPtr<FJsonObject>* Struct = nullptr;
+					if (CookedFunction->TryGetObjectField(TEXT("Struct"), Struct)) {
+						FString StructName;
+						if ((*Struct)->GetStringField(TEXT("ObjectName")).Split(TEXT("'"), nullptr, &StructName)) LeftChopInline(StructName, 1);
+						if (!StructName.IsEmpty()) {
+							CookedStructs.Add(Name, (*Struct)->GetStringField(TEXT("ObjectPath")) + TEXT(".") + StructName);
+						}
+					}
 				}
-			}
 
-			TArray<FString>& CookedArgumentNames = CookedArguments.Add(Name);
-			const TArray<TSharedPtr<FJsonValue>>* Listed = nullptr;
-			if (CookedFunction->TryGetArrayField(TEXT("Arguments"), Listed)) {
-				for (const TSharedPtr<FJsonValue>& Argument : *Listed) {
-					CookedArgumentNames.Add(Argument->AsObject()->GetStringField(TEXT("LocalNameString")));
+				TArray<FString>& CookedArgumentNames = CookedArguments.Add(Name);
+				const TArray<TSharedPtr<FJsonValue>>* Listed = nullptr;
+				if (CookedFunction->TryGetArrayField(TEXT("Arguments"), Listed)) {
+					for (const TSharedPtr<FJsonValue>& Argument : *Listed) {
+						CookedArgumentNames.Add(Argument->AsObject()->GetStringField(TEXT("LocalNameString")));
+					}
 				}
 			}
 		}
@@ -264,7 +270,7 @@ bool FRigVMGraphReconstruction::Build(const FUObjectJsonValueExport& VirtualMach
 	ReadMemory(VirtualMachine);
 	ExpandCallables(ByteCode, Instructions, BranchInfos, EntryInstructions);
 	CollectNodes(Instructions, FunctionNames);
-	if (Nodes.IsEmpty()) return false;
+	if (IsEmptyOf(Nodes)) return false;
 
 	/* The graph a new rig comes with holds the event it was created around, and a rig reflected
 	 * over an earlier run holds that run's nodes. Both are cleared before this one puts the rig's
@@ -353,7 +359,7 @@ void FRigVMGraphReconstruction::ExpandCallables(const FUObjectJsonValueExport& B
 	TArray<FUObjectJsonValueExport>& BranchInfos, TArray<int32>& EntryInstructions) {
 	if (!ByteCode.Has(TEXT("CallableInfos"))) return;
 	const TArray<FUObjectJsonValueExport> Callables = ByteCode.GetArray(TEXT("CallableInfos"));
-	if (Callables.IsEmpty() || Instructions.IsEmpty()) return;
+	if (IsEmptyOf(Callables) || IsEmptyOf(Instructions)) return;
 
 	TMap<int32, FUObjectJsonValueExport> ByIndex;
 	TBitArray<> CallableBody(false, Instructions.Num());
@@ -365,7 +371,7 @@ void FRigVMGraphReconstruction::ExpandCallables(const FUObjectJsonValueExport& B
 		ByIndex.Add(Index, Callable);
 		CallableBody.SetRange(First, Last - First + 1, true);
 	}
-	if (ByIndex.IsEmpty()) return;
+	if (IsEmptyOf(ByIndex)) return;
 
 	TArray<FUObjectJsonValueExport> Expanded;
 	TArray<FUObjectJsonValueExport> ExpandedBranches;
@@ -1061,7 +1067,7 @@ void FRigVMGraphReconstruction::ClaimRegisters() {
 		for (int32 OperandIndex = 0; OperandIndex < Node.Operands.Num(); ++OperandIndex) {
 			if (!Node.Arguments.IsValidIndex(OperandIndex)) continue;
 			if (!Node.ArgumentIsOutput[OperandIndex]) continue;
-			if (Node.Arguments[OperandIndex].IsEmpty()) continue;
+			if (IsEmptyOf(Node.Arguments[OperandIndex])) continue;
 			if (Node.Operands[OperandIndex].Key != MemoryTypeWork) continue;
 
 			FRegister* Register = FindRegister(MemoryTypeWork, Node.Operands[OperandIndex].Value);
@@ -1160,10 +1166,12 @@ void FRigVMGraphReconstruction::CreateNodes() {
 		}
 
 		for (const TPair<FString, int32>& ArraySize : ArraySizes) {
-			if (const URigVMPin* ArrayPin = Node.Node->FindPin(ArraySize.Key);
-				ArrayPin != nullptr && ArrayPin->IsArray()
-				&& (ArrayPin->GetDirection() != ERigVMPinDirection::Output || HasFixedSize(ArrayPin, 0))) {
-				Controller->SetArrayPinSize(ArrayPin->GetPinPath(), ArraySize.Value, FString(), false, false);
+			{
+				const URigVMPin* ArrayPin = Node.Node->FindPin(ArraySize.Key);
+				if (ArrayPin != nullptr && ArrayPin->IsArray()
+					&& (ArrayPin->GetDirection() != ERigVMPinDirection::Output || HasFixedSize(ArrayPin, 0))) {
+					Controller->SetArrayPinSize(ArrayPin->GetPinPath(), ArraySize.Value, FString(), false, false);
+				}
 			}
 		}
 	}
@@ -1423,7 +1431,7 @@ void FRigVMGraphReconstruction::PromoteLocalVariables() {
 
 		for (int32 OperandIndex = 0; OperandIndex < Node.Operands.Num(); ++OperandIndex) {
 			if (!Node.Arguments.IsValidIndex(OperandIndex)) continue;
-			if (Node.Arguments[OperandIndex].IsEmpty()) continue;
+			if (IsEmptyOf(Node.Arguments[OperandIndex])) continue;
 			if (Node.Operands[OperandIndex].Key != MemoryTypeWork) continue;
 
 			const int32 RegisterIndex = Node.Operands[OperandIndex].Value;
@@ -1832,10 +1840,13 @@ void FRigVMGraphReconstruction::CreateLinks(const TArray<FUObjectJsonValueExport
 
 			/* One of the rig's own variables, written straight from an output */
 			if (MemoryType == MemoryTypeExternal) {
-				if (const URigVMPin* Written = FindNodePin(Node.Node, PinName); Written != nullptr && Written->GetDirection() == ERigVMPinDirection::Output) {
-					WrittenVariables.Emplace(NodeIndex, PinName, GetExternalVariable(RegisterIndex));
+				{
+					const URigVMPin* Written = FindNodePin(Node.Node, PinName);
+					if (Written != nullptr && Written->GetDirection() == ERigVMPinDirection::Output) {
+						WrittenVariables.Emplace(NodeIndex, PinName, GetExternalVariable(RegisterIndex));
 
-					continue;
+						continue;
+					}
 				}
 			}
 
@@ -1915,7 +1926,7 @@ void FRigVMGraphReconstruction::CreateLinks(const TArray<FUObjectJsonValueExport
 
 		for (int32 OperandIndex = 0; OperandIndex < Node.Operands.Num(); ++OperandIndex) {
 			if (!Node.Arguments.IsValidIndex(OperandIndex)) continue;
-			if (Node.Arguments[OperandIndex].IsEmpty()) continue;
+			if (IsEmptyOf(Node.Arguments[OperandIndex])) continue;
 			if (Node.Operands[OperandIndex].Key != MemoryTypeWork) continue;
 
 			Touchers.FindOrAdd(Node.Operands[OperandIndex].Value).Add({ Node.Instruction, NodeIndex, Node.Arguments[OperandIndex] });
@@ -2121,7 +2132,7 @@ void FRigVMGraphReconstruction::CreateLinks(const TArray<FUObjectJsonValueExport
 		if (Node.Node == nullptr) continue;
 
 		for (int32 OperandIndex = 0; OperandIndex < Node.Operands.Num(); ++OperandIndex) {
-			if (!Node.Arguments.IsValidIndex(OperandIndex) || Node.Arguments[OperandIndex].IsEmpty()) continue;
+			if (!Node.Arguments.IsValidIndex(OperandIndex) || IsEmptyOf(Node.Arguments[OperandIndex])) continue;
 			if (Node.Operands[OperandIndex].Key != MemoryTypeWork) continue;
 
 			const FRegister* Register = FindRegister(MemoryTypeWork, Node.Operands[OperandIndex].Value);

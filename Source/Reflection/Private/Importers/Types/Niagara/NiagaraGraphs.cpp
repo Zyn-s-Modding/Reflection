@@ -1,6 +1,12 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Niagara/NiagaraGraphs.h"
+#include "Engine/Compatibility.h"
+
+/* Niagara as it shipped from 4.22 on; the experimental plugin before that is shaped too differently */
+#if !UE4_21_BELOW
+
+#include "Engine/Compatibility.h" /* IsEmptyOf, for containers that predate IsEmpty */
 #include "NiagaraWeightedIntArray.h"
 
 #include "Engine/EngineUtilities.h"
@@ -163,7 +169,7 @@ namespace {
 		for (UEdGraphPin* Pin : Call->Pins) {
 			if (Pin != nullptr && Pin->Direction == EGPD_Output && !Pin->bOrphanedPin) Pins.Add(Pin);
 		}
-		if (Pins.IsEmpty() || Pins.Num() >= Outputs.Num()) return;
+		if (IsEmptyOf(Pins) || Pins.Num() >= Outputs.Num()) return;
 
 		// Update only when the target added outputs and the full source signature
 		// still matches its prefix. Existing pins keep their IDs and connections.
@@ -436,7 +442,7 @@ namespace {
 
 		Signature = Fitted;
 		Fit.Changed.AddUnique(FString::Printf(TEXT("%s.%s (%s)"), *Owner.GetName(), *Fitted.Name.ToString(),
-			Changes.IsEmpty() ? TEXT("signature only") : *FString::Join(Changes, TEXT(", "))));
+			IsEmptyOf(Changes) ? TEXT("signature only") : *FString::Join(Changes, TEXT(", "))));
 		return true;
 	}
 
@@ -593,7 +599,7 @@ namespace {
 			}
 		}
 
-		if (Lost.IsEmpty()) return;
+		if (IsEmptyOf(Lost)) return;
 		TArray<FString> Said;
 		for (const TPair<FString, TSet<FString>>& Pair : Lost) {
 			TArray<FString> What = Pair.Value.Array();
@@ -976,9 +982,11 @@ void FNiagaraGraphs::Rebuild(FUObjectExportContainer* Container, UPackage* Packa
 			 * the type object it names is resolved the same way every other reference is */
 			FEdGraphPinType Type;
 
-			if (const TSharedPtr<FJsonObject>* Described = nullptr;
-				Serializer != nullptr && Entry->TryGetObjectField(TEXT("PinType"), Described)) {
-				Serializer->DeserializeStruct(FEdGraphPinType::StaticStruct(), Described->ToSharedRef(), &Type, nullptr);
+			{
+				const TSharedPtr<FJsonObject>* Described = nullptr;
+				if (Serializer != nullptr && Entry->TryGetObjectField(TEXT("PinType"), Described)) {
+					Serializer->DeserializeStruct(FEdGraphPinType::StaticStruct(), Described->ToSharedRef(), &Type, nullptr);
+				}
 			}
 
 			UEdGraphPin* Pin = Node->CreatePin(Way == TEXT("EGPD_Output") ? EGPD_Output : EGPD_Input, Type, FName(*Named));
@@ -992,8 +1000,11 @@ void FNiagaraGraphs::Rebuild(FUObjectExportContainer* Container, UPackage* Packa
 			RestoreSourceIndex(Pin, *Entry, 0);
 
 			/* Kept as it was written, since a link names the id and not the name */
-			if (FString Id; Entry->TryGetStringField(TEXT("PinId"), Id)) {
-				Pin->PinId = StringToGuid(Id);
+			{
+				FString Id;
+				if (Entry->TryGetStringField(TEXT("PinId"), Id)) {
+					Pin->PinId = StringToGuid(Id);
+				}
 			}
 
 			/* The name a pin keeps for good, which is not the one a link uses.
@@ -1004,8 +1015,11 @@ void FNiagaraGraphs::Rebuild(FUObjectExportContainer* Container, UPackage* Packa
 			 * name nothing, and the node comes out with the pins it should have and no idea what
 			 * any of them are to each other. */
 #if WITH_EDITORONLY_DATA
-			if (FString Persistent; Entry->TryGetStringField(TEXT("PersistentGuid"), Persistent)) {
-				Pin->PersistentGuid = StringToGuid(Persistent);
+			{
+				FString Persistent;
+				if (Entry->TryGetStringField(TEXT("PersistentGuid"), Persistent)) {
+					Pin->PersistentGuid = StringToGuid(Persistent);
+				}
 			}
 #endif
 
@@ -1014,38 +1028,53 @@ void FNiagaraGraphs::Rebuild(FUObjectExportContainer* Container, UPackage* Packa
 			 * same places. A pin made without them shows where the original hid it and takes a
 			 * connection where the original refused one. */
 #if WITH_EDITORONLY_DATA
-			if (int32 Flags = 0; Entry->TryGetNumberField(TEXT("BitField"), Flags)) {
-				Pin->bHidden = (Flags & 1 << 0) != 0;
-				Pin->bNotConnectable = (Flags & 1 << 1) != 0;
-				Pin->bDefaultValueIsReadOnly = (Flags & 1 << 2) != 0;
-				Pin->bDefaultValueIsIgnored = (Flags & 1 << 3) != 0;
-				Pin->bAdvancedView = (Flags & 1 << 4) != 0;
-				if (Pin->bAdvancedView && Node->AdvancedPinDisplay == ENodeAdvancedPins::NoPins) {
-					Node->AdvancedPinDisplay = ENodeAdvancedPins::Hidden;
+			{
+				int32 Flags = 0;
+				if (Entry->TryGetNumberField(TEXT("BitField"), Flags)) {
+					Pin->bHidden = (Flags & 1 << 0) != 0;
+					Pin->bNotConnectable = (Flags & 1 << 1) != 0;
+					Pin->bDefaultValueIsReadOnly = (Flags & 1 << 2) != 0;
+					Pin->bDefaultValueIsIgnored = (Flags & 1 << 3) != 0;
+					Pin->bAdvancedView = (Flags & 1 << 4) != 0;
+					if (Pin->bAdvancedView && Node->AdvancedPinDisplay == ENodeAdvancedPins::NoPins) {
+						Node->AdvancedPinDisplay = ENodeAdvancedPins::Hidden;
+					}
+					Pin->bOrphanedPin = (Flags & 1 << 5) != 0;
 				}
-				Pin->bOrphanedPin = (Flags & 1 << 5) != 0;
 			}
 #endif
 
-			if (const TSharedPtr<FJsonValue> Friendly = Entry->TryGetField(TEXT("PinFriendlyName")); Friendly.IsValid()) {
-				Pin->PinFriendlyName = TextOf(Friendly);
-			}
-			if (const TSharedPtr<FJsonValue> Default = Entry->TryGetField(TEXT("DefaultTextValue")); Default.IsValid()) {
-				Pin->DefaultTextValue = TextOf(Default);
-			}
-			if (const TSharedPtr<FJsonObject>* Default = nullptr; Entry->TryGetObjectField(TEXT("DefaultObject"), Default)) {
-				FString Name;
-				FString Path;
-				TObjectPtr<UObject> Object;
-				if ((*Default)->TryGetStringField(TEXT("ObjectName"), Name) && (*Default)->TryGetStringField(TEXT("ObjectPath"), Path)) {
-					if (FUObjectExport* Local = Container->FindByFullObjectName(Name, Path); Local->IsJsonValid()) {
-						Object = Local->Object;
-					} else {
-						IImporter Importer;
-						Importer.LoadExport(Default, Object);
-					}
+			{
+				const TSharedPtr<FJsonValue> Friendly = Entry->TryGetField(TEXT("PinFriendlyName"));
+				if (Friendly.IsValid()) {
+					Pin->PinFriendlyName = TextOf(Friendly);
 				}
-				Pin->DefaultObject = Object;
+			}
+			{
+				const TSharedPtr<FJsonValue> Default = Entry->TryGetField(TEXT("DefaultTextValue"));
+				if (Default.IsValid()) {
+					Pin->DefaultTextValue = TextOf(Default);
+				}
+			}
+			{
+				const TSharedPtr<FJsonObject>* Default = nullptr;
+				if (Entry->TryGetObjectField(TEXT("DefaultObject"), Default)) {
+					FString Name;
+					FString Path;
+					TObjectPtr<UObject> Object;
+					if ((*Default)->TryGetStringField(TEXT("ObjectName"), Name) && (*Default)->TryGetStringField(TEXT("ObjectPath"), Path)) {
+						{
+							FUObjectExport* Local = Container->FindByFullObjectName(Name, Path);
+							if (Local->IsJsonValid()) {
+								Object = Local->Object;
+							} else {
+								IImporter Importer;
+								Importer.LoadExport(Default, Object);
+							}
+						}
+					}
+					Pin->DefaultObject = Object;
+				}
 			}
 
 			Entry->TryGetStringField(TEXT("DefaultValue"), Pin->DefaultValue);
@@ -1151,14 +1180,17 @@ void FNiagaraGraphs::Rebuild(FUObjectExportContainer* Container, UPackage* Packa
 		if (Call == nullptr) continue;
 
 #if UE5_4_BEYOND
-		if (UNiagaraScript* Script = Call->FunctionScript; Script != nullptr && Call->SelectedScriptVersion.IsValid()
-			&& Script->GetScriptData(Call->SelectedScriptVersion) == nullptr) {
-			if (UNiagaraScript* Copy = GameCopyHolding(*Script, Call->SelectedScriptVersion)) {
-				Call->FunctionScript = Copy;
-				FromGame.Add(Copy->GetPathName());
-			} else {
-				Call->SelectedScriptVersion = Script->GetExposedVersion().VersionGuid;
-				RemappedVersions++;
+		{
+			UNiagaraScript* Script = Call->FunctionScript;
+			if (Script != nullptr && Call->SelectedScriptVersion.IsValid()
+				&& Script->GetScriptData(Call->SelectedScriptVersion) == nullptr) {
+				if (UNiagaraScript* Copy = GameCopyHolding(*Script, Call->SelectedScriptVersion)) {
+					Call->FunctionScript = Copy;
+					FromGame.Add(Copy->GetPathName());
+				} else {
+					Call->SelectedScriptVersion = Script->GetExposedVersion().VersionGuid;
+					RemappedVersions++;
+				}
 			}
 		}
 #endif
@@ -1231,18 +1263,27 @@ void FNiagaraGraphs::Rebuild(FUObjectExportContainer* Container, UPackage* Packa
 
 			Pin->ParentPin = Resolve(Entry->TryGetField(TEXT("ParentPin")));
 			Pin->ReferencePassThroughConnection = Resolve(Entry->TryGetField(TEXT("ReferencePassThroughConnection")));
-			if (const TArray<TSharedPtr<FJsonValue>>* SubPins = nullptr; Entry->TryGetArrayField(TEXT("SubPins"), SubPins)) {
-				for (const TSharedPtr<FJsonValue>& One : *SubPins) {
-					if (UEdGraphPin* SubPin = Resolve(One)) Pin->SubPins.Add(SubPin);
+			{
+				const TArray<TSharedPtr<FJsonValue>>* SubPins = nullptr;
+				if (Entry->TryGetArrayField(TEXT("SubPins"), SubPins)) {
+					for (const TSharedPtr<FJsonValue>& One : *SubPins) {
+						if (UEdGraphPin* SubPin = Resolve(One)) Pin->SubPins.Add(SubPin);
+					}
 				}
 			}
 
-			if (const TArray<TSharedPtr<FJsonValue>>* Linked = nullptr; Entry->TryGetArrayField(TEXT("LinkedTo"), Linked)) {
-				for (const TSharedPtr<FJsonValue>& One : *Linked) {
-					if (UEdGraphPin* To = Resolve(One); To != nullptr && To != Pin && !Pin->LinkedTo.Contains(To)) {
-						Pin->LinkedTo.Add(To);
-						To->LinkedTo.AddUnique(Pin);
-						OutStats.Links++;
+			{
+				const TArray<TSharedPtr<FJsonValue>>* Linked = nullptr;
+				if (Entry->TryGetArrayField(TEXT("LinkedTo"), Linked)) {
+					for (const TSharedPtr<FJsonValue>& One : *Linked) {
+						{
+							UEdGraphPin* To = Resolve(One);
+							if (To != nullptr && To != Pin && !Pin->LinkedTo.Contains(To)) {
+								Pin->LinkedTo.Add(To);
+								To->LinkedTo.AddUnique(Pin);
+								OutStats.Links++;
+							}
+						}
 					}
 				}
 			}
@@ -1308,9 +1349,12 @@ void FNiagaraGraphs::Rebuild(FUObjectExportContainer* Container, UPackage* Packa
 					if (Pin == nullptr || Pin->Direction != EGPD_Output) continue;
 
 					for (const UEdGraphPin* To : Pin->LinkedTo) {
-						if (const UEdGraphNode* Next = To != nullptr ? To->GetOwningNodeUnchecked() : nullptr; Next != nullptr && !Seen.Contains(Next)) {
-							Seen.Add(Next);
-							Pending.Add(Next);
+						{
+							const UEdGraphNode* Next = To != nullptr ? To->GetOwningNodeUnchecked() : nullptr;
+							if (Next != nullptr && !Seen.Contains(Next)) {
+								Seen.Add(Next);
+								Pending.Add(Next);
+							}
 						}
 					}
 				}
@@ -1330,7 +1374,7 @@ void FNiagaraGraphs::Rebuild(FUObjectExportContainer* Container, UPackage* Packa
 			for (UEdGraphPin* Pin : Node->Pins) {
 				if (Pin != nullptr && Pin->PinName.ToString().StartsWith(StackContextPrefix)) InContext.Add(Pin);
 			}
-			if (InContext.IsEmpty()) continue;
+			if (IsEmptyOf(InContext)) continue;
 
 			const TCHAR* Namespace = NamespaceReached(Node);
 			if (Namespace == nullptr) continue;
@@ -1372,7 +1416,7 @@ void FNiagaraGraphs::Rebuild(FUObjectExportContainer* Container, UPackage* Packa
 			RestoreLegacyMaterialParameterSwitches(*Call, *Called);
 
 			const TArray<FString> Dropped = DropRemovedFunctionOutputs(Call, Called, UnservedOutputs);
-			if (!Dropped.IsEmpty()) {
+			if (!IsEmptyOf(Dropped)) {
 				TrimmedCalls.AddUnique(FString::Printf(TEXT("%s (%s)"), *GetNameSafe(Call->FunctionScript), *FString::Join(Dropped, TEXT(", "))));
 			}
 		}
@@ -1486,3 +1530,5 @@ void FNiagaraGraphs::ReportMissingScriptVersions(const FUObjectExportContainer& 
 		FString::Printf(TEXT("%d script(s), starting with %s, use the default revision: version guid, category, description, module usage and input metadata are lost"),
 			Without, *First));
 }
+
+#endif

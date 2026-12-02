@@ -302,11 +302,14 @@ int32 FBlueprintCookedMetaData::InferThreadSafety(UBlueprint* Blueprint) {
 			Safe.Add(*Called);
 			Pending.Add(*Called);
 
-			if (UK2Node_FunctionEntry* Entered = FBlueprintGraphs::EntryOf(*Called); Entered != nullptr && !Entered->MetaData.bThreadSafe) {
-				Entered->Modify();
-				Entered->MetaData.bThreadSafe = true;
+			{
+				UK2Node_FunctionEntry* Entered = FBlueprintGraphs::EntryOf(*Called);
+				if (Entered != nullptr && !Entered->MetaData.bThreadSafe) {
+					Entered->Modify();
+					Entered->MetaData.bThreadSafe = true;
 
-				Marked++;
+					Marked++;
+				}
 			}
 		}
 	}

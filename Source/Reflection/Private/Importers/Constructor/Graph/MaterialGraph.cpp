@@ -48,6 +48,7 @@
 
 TSharedPtr<FJsonObject> IMaterialGraph::FindMaterialData(const FString& Type, FUObjectExportContainer* Container) {
 	TSharedPtr<FJsonObject> EditorOnlyData;
+	TSharedPtr<FJsonObject> MainData;
 
 	for (FUObjectExport* Export : GetContainer()->Exports) {
 		FString ExportType = Export->GetType().ToString();
@@ -58,9 +59,11 @@ TSharedPtr<FJsonObject> IMaterialGraph::FindMaterialData(const FString& Type, FU
 			continue;
 		}
 
-		/* For older versions, the "editor" data is in the main UMaterial/UMaterialFunction export */
+		/* For older versions, the "editor" data is in the main UMaterial/UMaterialFunction export. An
+		 * editor only data export still wins over it, as a reconstruction appended to an older cooked
+		 * material carries one beside the main export */
 		if (ExportType == Type) {
-			EditorOnlyData = Export->JsonObject;
+			MainData = Export->JsonObject;
 			continue;
 		}
 
@@ -68,6 +71,8 @@ TSharedPtr<FJsonObject> IMaterialGraph::FindMaterialData(const FString& Type, FU
 		Export->Parent = AssetExport->Object;
 		Container->Exports.Add(Export);
 	}
+
+	if (!EditorOnlyData.IsValid()) EditorOnlyData = MainData;
 
 	return EditorOnlyData->GetObjectField(TEXT("Properties"));
 }
@@ -522,12 +527,18 @@ namespace {
 	 * substitute stood in for was rebuilt out of several, and only the one it returned is an export */
 	void ForEachExpression(UObject* Parent, TFunctionRef<void(UMaterialExpression*)> Visit) {
 #if UE5_1_BEYOND
-		if (UMaterialFunction* MaterialFunction = Cast<UMaterialFunction>(Parent); MaterialFunction != nullptr && HasMaterialEditorOnlyData(MaterialFunction)) {
-			for (UMaterialExpression* Expression : MaterialFunction->GetExpressionCollection().Expressions) Visit(Expression);
+		{
+			UMaterialFunction* MaterialFunction = Cast<UMaterialFunction>(Parent);
+			if (MaterialFunction != nullptr && HasMaterialEditorOnlyData(MaterialFunction)) {
+				for (UMaterialExpression* Expression : MaterialFunction->GetExpressionCollection().Expressions) Visit(Expression);
+			}
 		}
 
-		if (UMaterial* Material = Cast<UMaterial>(Parent); Material != nullptr && HasMaterialEditorOnlyData(Material)) {
-			for (UMaterialExpression* Expression : Material->GetEditorOnlyData()->ExpressionCollection.Expressions) Visit(Expression);
+		{
+			UMaterial* Material = Cast<UMaterial>(Parent);
+			if (Material != nullptr && HasMaterialEditorOnlyData(Material)) {
+				for (UMaterialExpression* Expression : Material->GetEditorOnlyData()->ExpressionCollection.Expressions) Visit(Expression);
+			}
 		}
 #else
 		if (UMaterialFunction* MaterialFunction = Cast<UMaterialFunction>(Parent)) {

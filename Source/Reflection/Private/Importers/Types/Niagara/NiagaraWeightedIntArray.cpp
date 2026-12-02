@@ -86,7 +86,7 @@ namespace {
 			(Scaled < 1 ? Small : Large).Add(Index);
 		}
 
-		while (!Small.IsEmpty() && !Large.IsEmpty()) {
+		while (!IsEmptyOf(Small) && !Large.IsEmpty()) {
 			const int32 Short = Small.Pop();
 			const int32 Tall = Large.Pop();
 			Entries[Short].Probability = float(ScaledWeights[Short]);

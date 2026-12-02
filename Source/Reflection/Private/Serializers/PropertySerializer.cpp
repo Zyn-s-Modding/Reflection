@@ -80,17 +80,20 @@ namespace {
 		if ((*Fields)->TryGetStringField(TEXT("AssetPathName"), OutPath)) return true;
 
 		/* The asset path as the two names it is kept as since 5.1, written out or as one string */
-		if (const TSharedPtr<FJsonValue> Asset = (*Fields)->TryGetField(TEXT("AssetPath")); Asset.IsValid()) {
-			if (Asset->TryGetString(OutPath)) return true;
+		{
+			const TSharedPtr<FJsonValue> Asset = (*Fields)->TryGetField(TEXT("AssetPath"));
+			if (Asset.IsValid()) {
+				if (Asset->TryGetString(OutPath)) return true;
 
-			const TSharedPtr<FJsonObject>* Named = nullptr;
-			FString Package;
-			FString Name;
+				const TSharedPtr<FJsonObject>* Named = nullptr;
+				FString Package;
+				FString Name;
 
-			if (Asset->TryGetObject(Named) && (*Named)->TryGetStringField(TEXT("PackageName"), Package) && (*Named)->TryGetStringField(TEXT("AssetName"), Name)) {
-				OutPath = Package.IsEmpty() || Package == TEXT("None") ? FString() : Package + TEXT(".") + Name;
+				if (Asset->TryGetObject(Named) && (*Named)->TryGetStringField(TEXT("PackageName"), Package) && (*Named)->TryGetStringField(TEXT("AssetName"), Name)) {
+					OutPath = Package.IsEmpty() || Package == TEXT("None") ? FString() : Package + TEXT(".") + Name;
 
-				return true;
+					return true;
+				}
 			}
 		}
 
@@ -110,10 +113,13 @@ namespace {
 		/* Inside is inside, however it is spelled: what follows the asset is a subobject of it */
 		Named = Named.Replace(TEXT("."), TEXT(":"));
 
-		if (FString Asset, Inner; Named.Split(TEXT(":"), &Asset, &Inner)) {
-			Named = Asset;
+		{
+			FString Asset, Inner;
+			if (Named.Split(TEXT(":"), &Asset, &Inner)) {
+				Named = Asset;
 
-			if (OutSubPath.IsEmpty()) OutSubPath = Inner.Replace(TEXT(":"), TEXT("."));
+				if (OutSubPath.IsEmpty()) OutSubPath = Inner.Replace(TEXT(":"), TEXT("."));
+			}
 		}
 
 		if (!Named.IsEmpty() && !Where.IsEmpty()) OutPath = Where + TEXT(".") + Named;
@@ -132,12 +138,15 @@ namespace {
 		FString SubPath = InSubPath;
 
 		/* A subobject written onto the end of the path rather than beside it */
-		if (int32 Colon; SubPath.IsEmpty() && Path.FindLastChar(TEXT(':'), Colon) && Colon > Path.Find(TEXT("."))) {
-			FString Asset, Inner;
+		{
+			int32 Colon;
+			if (SubPath.IsEmpty() && Path.FindLastChar(TEXT(':'), Colon) && Colon > Path.Find(TEXT("."))) {
+				FString Asset, Inner;
 
-			if (Path.Split(TEXT(":"), &Asset, &Inner, ESearchCase::CaseSensitive, ESearchDir::FromStart) && Asset.Contains(TEXT("."))) {
-				Path = Asset;
-				SubPath = Inner;
+				if (Path.Split(TEXT(":"), &Asset, &Inner, ESearchCase::CaseSensitive, ESearchDir::FromStart) && Asset.Contains(TEXT("."))) {
+					Path = Asset;
+					SubPath = Inner;
+				}
 			}
 		}
 
@@ -157,8 +166,11 @@ namespace {
 		/* The game's own spelling of it, which is the only one the cloud answers to */
 		FString Asked = Path;
 
-		if (int32 Quote; Asked.EndsWith(TEXT("'")) && Asked.FindChar(TEXT('\''), Quote)) {
-			Asked = Asked.Mid(Quote + 1, Asked.Len() - Quote - 2);
+		{
+			int32 Quote;
+			if (Asked.EndsWith(TEXT("'")) && Asked.FindChar(TEXT('\''), Quote)) {
+				Asked = Asked.Mid(Quote + 1, Asked.Len() - Quote - 2);
+			}
 		}
 
 		if (!Asked.StartsWith(TEXT("/"))) Asked = ToEditorPackagePathDirect(Asked);
@@ -199,22 +211,28 @@ namespace {
 		FString Key;
 		Fields.TryGetStringField(TEXT("Key"), Key);
 
-		if (FString Package, Name; Table.StartsWith(TEXT("/")) && Table.Split(TEXT("."), &Package, &Name, ESearchCase::CaseSensitive, ESearchDir::FromEnd)) {
-			Package = ToEditorPackagePath(Package);
-			Table = Package + TEXT(".") + Name;
+		{
+			FString Package, Name;
+			if (Table.StartsWith(TEXT("/")) && Table.Split(TEXT("."), &Package, &Name, ESearchCase::CaseSensitive, ESearchDir::FromEnd)) {
+				Package = ToEditorPackagePath(Package);
+				Table = Package + TEXT(".") + Name;
 
-			if (LoadObjectByPath<UObject>(Table) == nullptr) {
-				IImporter::DownloadWrapper(TObjectPtr<UObject>(), TEXT("StringTable"), Name, Package);
+				if (LoadObjectByPath<UObject>(Table) == nullptr) {
+					IImporter::DownloadWrapper(TObjectPtr<UObject>(), TEXT("StringTable"), Name, Package);
 
-				/* Loaded for the registry to find it by */
-				LoadObjectByPath<UObject>(Table);
+					/* Loaded for the registry to find it by */
+					LoadObjectByPath<UObject>(Table);
+				}
 			}
 		}
 
-		if (const FStringTableConstPtr Held = FStringTableRegistry::Get().FindStringTable(FName(*Table)); Held.IsValid() && Held->FindEntry(Key).IsValid()) {
-			Out = FText::FromStringTable(FName(*Table), Key);
+		{
+			const FStringTableConstPtr Held = FStringTableRegistry::Get().FindStringTable(FName(*Table));
+			if (Held.IsValid() && Held->FindEntry(Key).IsValid()) {
+				Out = FText::FromStringTable(FName(*Table), Key);
 
-			return true;
+				return true;
+			}
 		}
 
 		FString Words;
@@ -241,7 +259,7 @@ namespace {
 
 			if (Written.IsEmpty()) {
 				Out = FText::GetEmpty();
-			} else if (FTextStringHelper::ReadFromBuffer(*Written, Out) == nullptr) {
+			} else if (ReadTextFromBuffer(*Written, Out) == nullptr) {
 				Out = FText::FromString(Written);
 			}
 
@@ -262,26 +280,32 @@ namespace {
 			return true;
 		}
 
-		if (FString Table; (*Fields)->TryGetStringField(TEXT("TableId"), Table)) {
-			return ReadStringTableText(**Fields, Table, Out);
+		{
+			FString Table;
+			if ((*Fields)->TryGetStringField(TEXT("TableId"), Table)) {
+				return ReadStringTableText(**Fields, Table, Out);
+			}
 		}
 
-		if (FString Words; (*Fields)->TryGetStringField(TEXT("SourceString"), Words)) {
-			FString Namespace;
-			FString Key;
-			(*Fields)->TryGetStringField(TEXT("Namespace"), Namespace);
-			(*Fields)->TryGetStringField(TEXT("Key"), Key);
+		{
+			FString Words;
+			if ((*Fields)->TryGetStringField(TEXT("SourceString"), Words)) {
+				FString Namespace;
+				FString Key;
+				(*Fields)->TryGetStringField(TEXT("Namespace"), Namespace);
+				(*Fields)->TryGetStringField(TEXT("Key"), Key);
 
-#if UE5_8_BEYOND
-			/* ForUseOnlyByLocMacroAndGraphNodeTextLiterals_CreateText was removed in 5.8 */
-			Out = FText::FromString(Words);
-#else
-			Out = Key.IsEmpty()
-				? FText::FromString(Words)
-				: FInternationalization::ForUseOnlyByLocMacroAndGraphNodeTextLiterals_CreateText(*Words, *Namespace, *Key);
-#endif
+	#if UE5_8_BEYOND
+				/* ForUseOnlyByLocMacroAndGraphNodeTextLiterals_CreateText was removed in 5.8 */
+				Out = FText::FromString(Words);
+	#else
+				Out = Key.IsEmpty()
+					? FText::FromString(Words)
+					: FInternationalization::ForUseOnlyByLocMacroAndGraphNodeTextLiterals_CreateText(*Words, *Namespace, *Key);
+	#endif
 
-			return true;
+				return true;
+			}
 		}
 
 		/* Made from another text, by filling in a pattern or changing its case. What was filled in
@@ -518,17 +542,20 @@ static void SetObjectPropertyValueChecked(const FProperty* Property, void* OutVa
 
 	const FInterfaceProperty* AsInterface = CastField<const FInterfaceProperty>(Property);
 
-	if (const UClass* Wanted = PointedClass(Property); Object != nullptr && Wanted != nullptr) {
-		/* An interface is implemented, not derived from */
-		const bool bTakes = AsInterface != nullptr
-			? Object->GetClass()->ImplementsInterface(Wanted)
-			: Object->IsA(Wanted);
+	{
+		const UClass* Wanted = PointedClass(Property);
+		if (Object != nullptr && Wanted != nullptr) {
+			/* An interface is implemented, not derived from */
+			const bool bTakes = AsInterface != nullptr
+				? Object->GetClass()->ImplementsInterface(Wanted)
+				: Object->IsA(Wanted);
 
-		if (!bTakes) {
-			UE_LOG(LogReflectionPropertySerializer, Warning, TEXT("Skipped '%s': '%s' is a %s, not a %s."),
-				*Property->GetName(), *Object->GetPathName(), *Object->GetClass()->GetName(), *Wanted->GetName());
+			if (!bTakes) {
+				UE_LOG(LogReflectionPropertySerializer, Warning, TEXT("Skipped '%s': '%s' is a %s, not a %s."),
+					*Property->GetName(), *Object->GetPathName(), *Object->GetClass()->GetName(), *Wanted->GetName());
 
-			return;
+				return;
+			}
 		}
 	}
 
@@ -592,21 +619,27 @@ namespace {
 		void Deserialize(UScriptStruct* Struct, void* Data, const TSharedPtr<FJsonObject> Json, UObject* Outer) override {
 			FFallbackStructSerializer::Deserialize(Struct, Data, Json, Outer);
 			auto& Function = *static_cast<FNiagaraDataInterfaceGeneratedFunction*>(Data);
-			if (FString Definition; Json->TryGetStringField(TEXT("DefinitionName"), Definition)) {
-				Function.DefinitionName = FName(*Definition);
+			{
+				FString Definition;
+				if (Json->TryGetStringField(TEXT("DefinitionName"), Definition)) {
+					Function.DefinitionName = FName(*Definition);
+				}
 			}
 			Json->TryGetStringField(TEXT("InstanceName"), Function.InstanceName);
 			Json->TryGetNumberField(TEXT("MiscUsageBitMask"), Function.MiscUsageBitMask);
 
-			if (const TArray<TSharedPtr<FJsonValue>>* Specifiers = nullptr; Json->TryGetArrayField(TEXT("Specifiers"), Specifiers)) {
-				Function.Specifiers.Reset(Specifiers->Num());
-				for (const TSharedPtr<FJsonValue>& Entry : *Specifiers) {
-					const TSharedPtr<FJsonObject>* Pair = nullptr;
-					FString Key;
-					FString Value;
-					if (Entry.IsValid() && Entry->TryGetObject(Pair)
-						&& (*Pair)->TryGetStringField(TEXT("Item1"), Key) && (*Pair)->TryGetStringField(TEXT("Item2"), Value)) {
-						Function.Specifiers.Emplace(FName(*Key), FName(*Value));
+			{
+				const TArray<TSharedPtr<FJsonValue>>* Specifiers = nullptr;
+				if (Json->TryGetArrayField(TEXT("Specifiers"), Specifiers)) {
+					Function.Specifiers.Reset(Specifiers->Num());
+					for (const TSharedPtr<FJsonValue>& Entry : *Specifiers) {
+						const TSharedPtr<FJsonObject>* Pair = nullptr;
+						FString Key;
+						FString Value;
+						if (Entry.IsValid() && Entry->TryGetObject(Pair)
+							&& (*Pair)->TryGetStringField(TEXT("Item1"), Key) && (*Pair)->TryGetStringField(TEXT("Item2"), Value)) {
+							Function.Specifiers.Emplace(FName(*Key), FName(*Value));
+						}
 					}
 				}
 			}
@@ -763,49 +796,52 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 		/* Raw bytes come across written out as base64, which is the only way an array ever arrives
 		 * as a string. Read as a list of numbers it comes out empty and the property is left
 		 * holding nothing, which is a value silently gone rather than a value read wrongly. */
-		if (TArray<uint8> Bytes; NewJsonValue->Type == EJson::String && ElementProperty->IsA<FByteProperty>()
-			&& FBase64::Decode(NewJsonValue->AsString(), Bytes)) {
-			ArrayHelper.EmptyAndAddUninitializedValues(Bytes.Num());
+		{
+			TArray<uint8> Bytes;
+			if (NewJsonValue->Type == EJson::String && ElementProperty->IsA<FByteProperty>()
+				&& FBase64::Decode(NewJsonValue->AsString(), Bytes)) {
+				ArrayHelper.EmptyAndAddUninitializedValues(Bytes.Num());
 
-			if (Bytes.Num() > 0) {
-				FMemory::Memcpy(ArrayHelper.GetRawPtr(0), Bytes.GetData(), Bytes.Num());
+				if (Bytes.Num() > 0) {
+					FMemory::Memcpy(ArrayHelper.GetRawPtr(0), Bytes.GetData(), Bytes.Num());
+				}
+			} else {
+				const TArray<TSharedPtr<FJsonValue>>& SetArray = NewJsonValue->AsArray();
+
+				/* Read each element beside the array rather than into it.
+				 *
+				 * An element naming an object has that object built while it is being read, and
+				 * building one comes back through here for whatever it is made of. Where that leads
+				 * round to the same array again, which it does for an asset that keeps a copy of
+				 * itself, the array is emptied and filled from the start while this is partway
+				 * through writing into it, and the place being written to is no longer there.
+				 *
+				 * So nothing of the array's is held across a read. The elements are made here, filled
+				 * here, and the array is only touched once they are all finished, which also makes
+				 * this the one that has the last word on what it holds. */
+				uint8* TempElementStorage = SetArray.Num() > 0
+					? static_cast<uint8*>(FMemory::Malloc(static_cast<SIZE_T>(GetElementSize(ElementProperty)) * SetArray.Num(),
+						ElementProperty->GetMinAlignment()))
+					: nullptr;
+
+				for (int32 i = 0; i < SetArray.Num(); i++) {
+					uint8* ElementPtr = TempElementStorage + static_cast<SIZE_T>(GetElementSize(ElementProperty)) * i;
+
+					ElementProperty->InitializeValue(ElementPtr);
+					DeserializePropertyValue(ElementProperty, SetArray[i].ToSharedRef(), ElementPtr, OptionalOuter);
+				}
+
+				ArrayHelper.EmptyValues();
+
+				for (int32 i = 0; i < SetArray.Num(); i++) {
+					uint8* ElementPtr = TempElementStorage + static_cast<SIZE_T>(GetElementSize(ElementProperty)) * i;
+
+					ElementProperty->CopyCompleteValue(ArrayHelper.GetRawPtr(ArrayHelper.AddValue()), ElementPtr);
+					ElementProperty->DestroyValue(ElementPtr);
+				}
+
+				if (TempElementStorage != nullptr) FMemory::Free(TempElementStorage);
 			}
-		} else {
-			const TArray<TSharedPtr<FJsonValue>>& SetArray = NewJsonValue->AsArray();
-
-			/* Read each element beside the array rather than into it.
-			 *
-			 * An element naming an object has that object built while it is being read, and
-			 * building one comes back through here for whatever it is made of. Where that leads
-			 * round to the same array again, which it does for an asset that keeps a copy of
-			 * itself, the array is emptied and filled from the start while this is partway
-			 * through writing into it, and the place being written to is no longer there.
-			 *
-			 * So nothing of the array's is held across a read. The elements are made here, filled
-			 * here, and the array is only touched once they are all finished, which also makes
-			 * this the one that has the last word on what it holds. */
-			uint8* TempElementStorage = SetArray.Num() > 0
-				? static_cast<uint8*>(FMemory::Malloc(static_cast<SIZE_T>(GetElementSize(ElementProperty)) * SetArray.Num(),
-					ElementProperty->GetMinAlignment()))
-				: nullptr;
-
-			for (int32 i = 0; i < SetArray.Num(); i++) {
-				uint8* ElementPtr = TempElementStorage + static_cast<SIZE_T>(GetElementSize(ElementProperty)) * i;
-
-				ElementProperty->InitializeValue(ElementPtr);
-				DeserializePropertyValue(ElementProperty, SetArray[i].ToSharedRef(), ElementPtr, OptionalOuter);
-			}
-
-			ArrayHelper.EmptyValues();
-
-			for (int32 i = 0; i < SetArray.Num(); i++) {
-				uint8* ElementPtr = TempElementStorage + static_cast<SIZE_T>(GetElementSize(ElementProperty)) * i;
-
-				ElementProperty->CopyCompleteValue(ArrayHelper.GetRawPtr(ArrayHelper.AddValue()), ElementPtr);
-				ElementProperty->DestroyValue(ElementPtr);
-			}
-
-			if (TempElementStorage != nullptr) FMemory::Free(TempElementStorage);
 		}
 	}
 	else if (Property->IsA<FMulticastDelegateProperty>()) {
@@ -863,16 +899,22 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 				}
 
 				/* Only the last segment names the export, whatever it is kept under */
-				if (FString Deeper; Leaf.Split(TEXT("."), nullptr, &Deeper, ESearchCase::CaseSensitive, ESearchDir::FromEnd)) {
-					Leaf = Deeper;
+				{
+					FString Deeper;
+					if (Leaf.Split(TEXT("."), nullptr, &Deeper, ESearchCase::CaseSensitive, ESearchDir::FromEnd)) {
+						Leaf = Deeper;
+					}
 				}
 
-				if (FUObjectExport* Held = ExportsContainer->Find(Leaf); Held != nullptr && Held->IsJsonValid()) {
-					if (Held->Object == nullptr && ObjectSerializer != nullptr) {
-						ObjectSerializer->SpawnExport(Held);
-					}
+				{
+					FUObjectExport* Held = ExportsContainer->Find(Leaf);
+					if (Held != nullptr && Held->IsJsonValid()) {
+						if (Held->Object == nullptr && ObjectSerializer != nullptr) {
+							ObjectSerializer->SpawnExport(Held);
+						}
 
-					Points = Held->Object;
+						Points = Held->Object;
+					}
 				}
 			}
 
@@ -1054,9 +1096,12 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			}
 
 			if (ExportsContainer) {
-				if (FUObjectExport* Export = ExportsContainer->Find(ObjectName); Export->IsJsonValid() && Export->Object != nullptr) {
-					if (UObject* FoundObject = Export->Object) {
-						SetObjectPropertyValueChecked(ObjectProperty, OutValue, FoundObject);
+				{
+					FUObjectExport* Export = ExportsContainer->Find(ObjectName);
+					if (Export->IsJsonValid() && Export->Object != nullptr) {
+						if (UObject* FoundObject = Export->Object) {
+							SetObjectPropertyValueChecked(ObjectProperty, OutValue, FoundObject);
+						}
 					}
 				}
 			}
@@ -1077,9 +1122,12 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 					ObjectOuter.Split(":", nullptr, &ObjectOuter);
 				}
 				
-				if (FUObjectExport* Export = ExportsContainer->Find(ObjectName, ObjectOuter); Export->IsJsonValid() && Export->Object != nullptr) {
-					if (UObject* FoundObject = Export->Object) {
-						SetObjectPropertyValueChecked(ObjectProperty, OutValue, FoundObject);
+				{
+					FUObjectExport* Export = ExportsContainer->Find(ObjectName, ObjectOuter);
+					if (Export->IsJsonValid() && Export->Object != nullptr) {
+						if (UObject* FoundObject = Export->Object) {
+							SetObjectPropertyValueChecked(ObjectProperty, OutValue, FoundObject);
+						}
 					}
 				}
 			}
@@ -1088,18 +1136,24 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 				if (UObject* Parent = ObjectSerializer->Parent) {
 					FString Name = Parent->GetName();
 
-					if (FUObjectExport* Export = ExportsContainer->Find(ObjectName, Name); Export->IsJsonValid() && Export->Object != nullptr) {
-						if (UObject* FoundObject = Export->Object) {
-							SetObjectPropertyValueChecked(ObjectProperty, OutValue, FoundObject);
+					{
+						FUObjectExport* Export = ExportsContainer->Find(ObjectName, Name);
+						if (Export->IsJsonValid() && Export->Object != nullptr) {
+							if (UObject* FoundObject = Export->Object) {
+								SetObjectPropertyValueChecked(ObjectProperty, OutValue, FoundObject);
+							}
 						}
 					}
 				}
 			}
 
 			if (ObjectIndex != -1 && ExportsContainer) {
-				if (FUObjectExport* Export = ExportsContainer->FindByPositionAndName(ObjectIndex, ObjectName); Export->IsJsonValid() && Export->Object != nullptr) {
-					if (UObject* FoundObject = Export->Object) {
-						SetObjectPropertyValueChecked(ObjectProperty, OutValue, FoundObject);
+				{
+					FUObjectExport* Export = ExportsContainer->FindByPositionAndName(ObjectIndex, ObjectName);
+					if (Export->IsJsonValid() && Export->Object != nullptr) {
+						if (UObject* FoundObject = Export->Object) {
+							SetObjectPropertyValueChecked(ObjectProperty, OutValue, FoundObject);
+						}
 					}
 				}
 			}
@@ -1121,8 +1175,11 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			const TArray<FName> TreeSegments = NewExport.GetOuterTreeSegments();
 
 			if (TreeSegments.Num() > 0) {
-				if (FUObjectExport& FoundExport = ExportsContainer->FindByTreeSegment(TreeSegments); FoundExport.Object != nullptr) {
-					SetObjectPropertyValueChecked(ObjectProperty, OutValue, FoundExport.Object);
+				{
+					FUObjectExport& FoundExport = ExportsContainer->FindByTreeSegment(TreeSegments);
+					if (FoundExport.Object != nullptr) {
+						SetObjectPropertyValueChecked(ObjectProperty, OutValue, FoundExport.Object);
+					}
 				}
 			}
 #endif
@@ -1152,7 +1209,7 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 
 			auto GameplayTags = JsonValue->AsArray();
 
-			for (TSharedPtr GameplayTagValue : GameplayTags) {
+			for (TSharedPtr<FJsonValue> GameplayTagValue : GameplayTags) {
 				FString GameplayTagString = GameplayTagValue->AsString();
 				const FGameplayTag GameplayTag = RequestOrMakeGameplayTag(GameplayTagString);
 
@@ -1181,15 +1238,18 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			const auto ReadBound = [](const TSharedPtr<FJsonObject>& Bound) {
 				int32 Kind = 0;
 
-				if (const TSharedPtr<FJsonValue> Said = Bound->TryGetField(TEXT("Type")); Said.IsValid()) {
-					if (Said->Type == EJson::String) {
-						FString Spelled = Said->AsString();
+				{
+					const TSharedPtr<FJsonValue> Said = Bound->TryGetField(TEXT("Type"));
+					if (Said.IsValid()) {
+						if (Said->Type == EJson::String) {
+							FString Spelled = Said->AsString();
 
-						Spelled.Split(TEXT("::"), nullptr, &Spelled);
+							Spelled.Split(TEXT("::"), nullptr, &Spelled);
 
-						Kind = Spelled == TEXT("Inclusive") ? 1 : Spelled == TEXT("Open") ? 2 : 0;
-					} else {
-						Kind = static_cast<int32>(Said->AsNumber());
+							Kind = Spelled == TEXT("Inclusive") ? 1 : Spelled == TEXT("Open") ? 2 : 0;
+						} else {
+							Kind = static_cast<int32>(Said->AsNumber());
+						}
 					}
 				}
 
@@ -1197,19 +1257,28 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 
 				FFrameNumber BoundFrame;
 
-				if (const TSharedPtr<FJsonObject>* Held = nullptr; Bound->TryGetObjectField(TEXT("Value"), Held)) {
-					(*Held)->TryGetNumberField(TEXT("Value"), BoundFrame.Value);
+				{
+					const TSharedPtr<FJsonObject>* Held = nullptr;
+					if (Bound->TryGetObjectField(TEXT("Value"), Held)) {
+						(*Held)->TryGetNumberField(TEXT("Value"), BoundFrame.Value);
+					}
 				}
 
 				return Kind == 1 ? TRangeBound<FFrameNumber>::Inclusive(BoundFrame) : TRangeBound<FFrameNumber>::Exclusive(BoundFrame);
 			};
 
-			if (const TSharedPtr<FJsonObject>* Bound = nullptr; JsonObject->TryGetObjectField(TEXT("LowerBound"), Bound)) {
-				Range.Value.SetLowerBound(ReadBound(*Bound));
+			{
+				const TSharedPtr<FJsonObject>* Bound = nullptr;
+				if (JsonObject->TryGetObjectField(TEXT("LowerBound"), Bound)) {
+					Range.Value.SetLowerBound(ReadBound(*Bound));
+				}
 			}
 
-			if (const TSharedPtr<FJsonObject>* Bound = nullptr; JsonObject->TryGetObjectField(TEXT("UpperBound"), Bound)) {
-				Range.Value.SetUpperBound(ReadBound(*Bound));
+			{
+				const TSharedPtr<FJsonObject>* Bound = nullptr;
+				if (JsonObject->TryGetObjectField(TEXT("UpperBound"), Bound)) {
+					Range.Value.SetUpperBound(ReadBound(*Bound));
+				}
 			}
 
 			*MovieSceneFrameRange = Range;
@@ -1438,10 +1507,13 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 		*static_cast<FName*>(OutValue) = *NameString;
 	}
 	else if (const FTextProperty* TextProperty = CastField<const FTextProperty>(Property)) {
-		if (FText Read; ReadText(NewJsonValue, Read)) {
-			TextProperty->SetPropertyValue(OutValue, Read);
-		} else if (!NewJsonValue->IsNull()) {
-			FImportIssues::Report(EImportIssue::Data, TEXT("Text could not be read, and was left as it was built"), Property->GetName());
+		{
+			FText Read;
+			if (ReadText(NewJsonValue, Read)) {
+				TextProperty->SetPropertyValue(OutValue, Read);
+			} else if (!NewJsonValue->IsNull()) {
+				FImportIssues::Report(EImportIssue::Data, TEXT("Text could not be read, and was left as it was built"), Property->GetName());
+			}
 		}
 	}
 	/* FFieldPath, and the property type that holds one, came in with FField in 4.25. A property
@@ -1477,8 +1549,11 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			/* The package it is in, which is what the path says where it says anything past it */
 			FString Package = Where;
 
-			if (int32 Dot; Where.FindChar(TEXT('.'), Dot)) {
-				Package = Where.Left(Dot);
+			{
+				int32 Dot;
+				if (Where.FindChar(TEXT('.'), Dot)) {
+					Package = Where.Left(Dot);
+				}
 			}
 
 			UStruct* Holds = nullptr;

@@ -15,9 +15,13 @@
 #include "K2Node_CustomEvent.h"
 #include "K2Node_FunctionEntry.h"
 #include "K2Node_ComponentBoundEvent.h"
+#if !UE4_21_BELOW
 #include "K2Node_WidgetAnimationEvent.h"
+#endif
 #include "Engine/ComponentDelegateBinding.h"
+#if !UE4_21_BELOW
 #include "Animation/WidgetAnimationDelegateBinding.h"
+#endif
 #include "Animation/MovieScene2DTransformTrack.h"
 #include "Animation/MovieSceneWidgetMaterialTrack.h"
 #include "Animation/WidgetAnimation.h"
@@ -82,14 +86,17 @@ UObject* IBlueprintImporter::CreateAsset(UObject* CreatedAsset) {
 	}
 
 	/* Or a name something else answers to: reused where it is a blueprint, and nowhere to put this one where it is not */
-	if (const UObject* Standing = FindObject<UObject>(GetPackage(), *GetAssetName()); Standing != nullptr && !Standing->IsA<UBlueprint>()) {
-		FImportIssues::Report(
-			EImportIssue::Failed,
-			FString::Printf(TEXT("\"%s\" is already taken"), *GetAssetName()),
-			FString::Printf(TEXT("Something of that name is already in the package and it is a %s rather than a blueprint, so a blueprint cannot be made there. Rename or delete it before reflecting."), *Standing->GetClass()->GetName())
-		);
+	{
+		const UObject* Standing = FindObject<UObject>(GetPackage(), *GetAssetName());
+		if (Standing != nullptr && !Standing->IsA<UBlueprint>()) {
+			FImportIssues::Report(
+				EImportIssue::Failed,
+				FString::Printf(TEXT("\"%s\" is already taken"), *GetAssetName()),
+				FString::Printf(TEXT("Something of that name is already in the package and it is a %s rather than a blueprint, so a blueprint cannot be made there. Rename or delete it before reflecting."), *Standing->GetClass()->GetName())
+			);
 
-		return nullptr;
+			return nullptr;
+		}
 	}
 
 	/* Find the blueprint class and generated class */
@@ -331,15 +338,21 @@ int32 IBlueprintImporter::ConstructInterfaces() {
 
 			/* An export is named by its package and the number it sits at, and the number is no
 			 * part of where the editor keeps it */
-			if (int32 Sits; Where.FindLastChar(TEXT('.'), Sits)) {
-				const FString After = Where.RightChop(Sits + 1);
+			{
+				int32 Sits;
+				if (Where.FindLastChar(TEXT('.'), Sits)) {
+					const FString After = Where.RightChop(Sits + 1);
 
-				if (!After.IsEmpty() && After.IsNumeric()) LeftInline(Where, Sits);
+					if (!After.IsEmpty() && After.IsNumeric()) LeftInline(Where, Sits);
+				}
 			}
 
 			FString Leaf = Where;
 
-			if (int32 Slash; Where.FindLastChar(TEXT('/'), Slash)) Leaf = Where.RightChop(Slash + 1);
+			{
+				int32 Slash;
+				if (Where.FindLastChar(TEXT('/'), Slash)) Leaf = Where.RightChop(Slash + 1);
+			}
 
 			if (!Where.IsEmpty() && !Leaf.IsEmpty() && !Kind.IsEmpty()) {
 				TObjectPtr<UObject> Brought = nullptr;
@@ -384,13 +397,19 @@ int32 IBlueprintImporter::ConstructBody() {
 	/* Before anything is laid out. An interface brings the graphs of everything it declares with
 	 * it, and those are the graphs the bytecode is read back into: added afterwards, every one of
 	 * them would already have been made again as a function of the blueprint's own. */
-	if (const int32 Answered = ConstructInterfaces(); Answered > 0) {
-		UE_LOG(LogReflection, Display, TEXT("%d interface(s) answered for"), Answered);
+	{
+		const int32 Answered = ConstructInterfaces();
+		if (Answered > 0) {
+			UE_LOG(LogReflection, Display, TEXT("%d interface(s) answered for"), Answered);
+		}
 	}
 
 	/* Before the graphs, since a graph that starts one reads the pins it grew */
-	if (const int32 Timelines = ConstructTimelines(); Timelines > 0) {
-		UE_LOG(LogReflection, Display, TEXT("%d timeline(s) rebuilt"), Timelines);
+	{
+		const int32 Timelines = ConstructTimelines();
+		if (Timelines > 0) {
+			UE_LOG(LogReflection, Display, TEXT("%d timeline(s) rebuilt"), Timelines);
+		}
 	}
 
 	/* What the blueprint does rather than what it is, and the one part read back from bytecode rather than copied */
@@ -414,13 +433,19 @@ int32 IBlueprintImporter::ConstructBody() {
 	}
 
 	/* Said once both the variables and the graphs it names exist, since it is said over them */
-	if (const int32 Said = FBlueprintCookedMetaData::Apply(Blueprint, GetContainer()); Said > 0) {
-		UE_LOG(LogReflection, Display, TEXT("%d thing(s) the editor knew were kept through the cook and said again"), Said);
+	{
+		const int32 Said = FBlueprintCookedMetaData::Apply(Blueprint, GetContainer());
+		if (Said > 0) {
+			UE_LOG(LogReflection, Display, TEXT("%d thing(s) the editor knew were kept through the cook and said again"), Said);
+		}
 	}
 
 	/* After what the cook kept, so a function it already marked is where the marking starts from */
-	if (const int32 Safe = FBlueprintCookedMetaData::InferThreadSafety(Blueprint); Safe > 0) {
-		UE_LOG(LogReflection, Display, TEXT("%d function(s) called from a thread safe graph were marked thread safe"), Safe);
+	{
+		const int32 Safe = FBlueprintCookedMetaData::InferThreadSafety(Blueprint);
+		if (Safe > 0) {
+			UE_LOG(LogReflection, Display, TEXT("%d function(s) called from a thread safe graph were marked thread safe"), Safe);
+		}
 	}
 
 	/* A graph is only worth compiling once there is something in it */
@@ -494,30 +519,33 @@ int32 IBlueprintImporter::MatchEventLayout() {
 		OutLanded = 0;
 		OutOff = 0;
 
-		if (const UBlueprintGeneratedClass* Built = Cast<UBlueprintGeneratedClass>(Blueprint->GeneratedClass); Built != nullptr && Built->UberGraphFunction != nullptr && AssetUbergraphStatements.Num() > 0) {
-			FStringOutputDevice Written;
-			FKismetBytecodeDisassembler Disassembler(Written);
-			Disassembler.DisassembleStructure(Built->UberGraphFunction);
+		{
+			const UBlueprintGeneratedClass* Built = Cast<UBlueprintGeneratedClass>(Blueprint->GeneratedClass);
+			if (Built != nullptr && Built->UberGraphFunction != nullptr && AssetUbergraphStatements.Num() > 0) {
+				FStringOutputDevice Written;
+				FKismetBytecodeDisassembler Disassembler(Written);
+				Disassembler.DisassembleStructure(Built->UberGraphFunction);
 
-			int32 Matched = 0;
-			int32 Seen = 0;
-			const FString Text = Written;
+				int32 Matched = 0;
+				int32 Seen = 0;
+				const FString Text = Written;
 
-			for (int32 At = Text.Find(TEXT("Label_0x")); At != INDEX_NONE; At = Text.Find(TEXT("Label_0x"), ESearchCase::CaseSensitive, ESearchDir::FromStart, At + 8)) {
-				const int32 Colon = Text.Find(TEXT(":"), ESearchCase::CaseSensitive, ESearchDir::FromStart, At);
+				for (int32 At = Text.Find(TEXT("Label_0x")); At != INDEX_NONE; At = Text.Find(TEXT("Label_0x"), ESearchCase::CaseSensitive, ESearchDir::FromStart, At + 8)) {
+					const int32 Colon = Text.Find(TEXT(":"), ESearchCase::CaseSensitive, ESearchDir::FromStart, At);
 
-				if (Colon == INDEX_NONE) break;
+					if (Colon == INDEX_NONE) break;
 
-				const int32 Offset = FParse::HexNumber(*Text.Mid(At + 8, Colon - At - 8));
+					const int32 Offset = FParse::HexNumber(*Text.Mid(At + 8, Colon - At - 8));
 
-				Seen++;
+					Seen++;
 
-				if (AssetUbergraphStatements.Contains(Offset)) Matched++;
+					if (AssetUbergraphStatements.Contains(Offset)) Matched++;
+				}
+
+				/* Each statement out of place weighs as one event off by a little */
+				OutOff += (int64)(FMath::Max(Seen, AssetUbergraphStatements.Num()) - Matched) * 4;
+				OutLanded -= (Matched == AssetUbergraphStatements.Num() && Seen == Matched) ? 0 : 1;
 			}
-
-			/* Each statement out of place weighs as one event off by a little */
-			OutOff += (int64)(FMath::Max(Seen, AssetUbergraphStatements.Num()) - Matched) * 4;
-			OutLanded -= (Matched == AssetUbergraphStatements.Num() && Seen == Matched) ? 0 : 1;
 		}
 
 		const UBlueprintGeneratedClass* Compiled = Cast<UBlueprintGeneratedClass>(Blueprint->GeneratedClass);
@@ -537,7 +565,12 @@ int32 IBlueprintImporter::MatchEventLayout() {
 				const int32 Span = 1 + sizeof(UFunction*) + 1 + sizeof(int32);
 
 				for (int32 At = 0; At + Span <= Script.Num(); ++At) {
+#if UE4_21_BELOW
+					/* No local final function opcode before 4.22 */
+					if (Script[At] != EX_FinalFunction) continue;
+#else
 					if (Script[At] != EX_LocalFinalFunction && Script[At] != EX_FinalFunction) continue;
+#endif
 
 					UFunction* Called = nullptr;
 					FMemory::Memcpy(&Called, &Script[At + 1], sizeof(UFunction*));
@@ -695,31 +728,34 @@ void IBlueprintImporter::ConstructScript() const {
 	UBlueprintGeneratedClass* GeneratedClass = Cast<UBlueprintGeneratedClass>(Blueprint->GeneratedClass);
 
 	/* Destroy Construction Script */
-	if (USimpleConstructionScript* PreviousSimpleConstructionScript = GeneratedClass->SimpleConstructionScript; PreviousSimpleConstructionScript != nullptr) {
-		for (USCS_Node* Node : PreviousSimpleConstructionScript->GetAllNodes()) {
-			MoveToTransientPackageAndRename(Node->ComponentTemplate);
-		}
-		
-		MoveToTransientPackagesAndRename({
-			PreviousSimpleConstructionScript,
-			Blueprint->SimpleConstructionScript
-		});
-
-		/* What the class was keeping for the old script goes with it.
-		 *
-		 * A template that has been moved out is still one the class says it keeps, and the engine
-		 * refuses a class outright when it says it keeps something kept somewhere else. Refused, it
-		 * never picks up the components the new script gives it, every node that reads one is left
-		 * pointing at nothing, and the run falls apart: which is why importing an asset a second
-		 * time comes back worse than importing it once. */
-		const auto Forget = [GeneratedClass](auto& Kept) {
-			Kept.RemoveAll([GeneratedClass](const auto& Component) {
-				return Component == nullptr || Component->GetOuter() != GeneratedClass;
+	{
+		USimpleConstructionScript* PreviousSimpleConstructionScript = GeneratedClass->SimpleConstructionScript;
+		if (PreviousSimpleConstructionScript != nullptr) {
+			for (USCS_Node* Node : PreviousSimpleConstructionScript->GetAllNodes()) {
+				MoveToTransientPackageAndRename(Node->ComponentTemplate);
+			}
+			
+			MoveToTransientPackagesAndRename({
+				PreviousSimpleConstructionScript,
+				Blueprint->SimpleConstructionScript
 			});
-		};
 
-		Forget(Blueprint->ComponentTemplates);
-		Forget(GeneratedClass->ComponentTemplates);
+			/* What the class was keeping for the old script goes with it.
+			 *
+			 * A template that has been moved out is still one the class says it keeps, and the engine
+			 * refuses a class outright when it says it keeps something kept somewhere else. Refused, it
+			 * never picks up the components the new script gives it, every node that reads one is left
+			 * pointing at nothing, and the run falls apart: which is why importing an asset a second
+			 * time comes back worse than importing it once. */
+			const auto Forget = [GeneratedClass](auto& Kept) {
+				Kept.RemoveAll([GeneratedClass](const auto& Component) {
+					return Component == nullptr || Component->GetOuter() != GeneratedClass;
+				});
+			};
+
+			Forget(Blueprint->ComponentTemplates);
+			Forget(GeneratedClass->ComponentTemplates);
+		}
 	}
 
 	FUObjectExport* Export = GetContainer()->GetExportByObjectPath(GetAssetDataAsValue().GetObject("SimpleConstructionScript"));
@@ -946,6 +982,10 @@ namespace {
 
 /* An event one of a widget's animations runs, which is written out as a plain event and a note. */
 int32 IBlueprintImporter::ConstructAnimationEvents() {
+#if UE4_21_BELOW
+	/* There is no widget animation event node to stand for these before 4.22 */
+	return 0;
+#else
 	UEdGraph* EventGraph = FBlueprintGraphs::Events(Blueprint);
 
 	if (EventGraph == nullptr || !GetAssetDataAsValue().Has(TEXT("DynamicBindingObjects"))) return 0;
@@ -986,11 +1026,17 @@ int32 IBlueprintImporter::ConstructAnimationEvents() {
 			Runs->CustomFunctionName = FName(*Called);
 
 			/* Started or finished, named the long way round in the export */
-			if (FString Says = One.GetString(TEXT("Action")); !Says.IsEmpty() && Actions != nullptr) {
-				if (Says.Contains(TEXT("::"))) Says.Split(TEXT("::"), nullptr, &Says);
+			{
+				FString Says = One.GetString(TEXT("Action"));
+				if (!Says.IsEmpty() && Actions != nullptr) {
+					if (Says.Contains(TEXT("::"))) Says.Split(TEXT("::"), nullptr, &Says);
 
-				if (const int64 Which = Actions->GetValueByNameString(Says); Which != INDEX_NONE) {
-					Runs->Action = static_cast<EWidgetAnimationEvent>(Which);
+					{
+						const int64 Which = Actions->GetValueByNameString(Says);
+						if (Which != INDEX_NONE) {
+							Runs->Action = static_cast<EWidgetAnimationEvent>(Which);
+						}
+					}
 				}
 			}
 
@@ -1007,6 +1053,7 @@ int32 IBlueprintImporter::ConstructAnimationEvents() {
 	}
 
 	return Put;
+#endif
 }
 
 /* An event one of the blueprint's own widgets or components runs, written out the same way. */
@@ -2248,10 +2295,13 @@ int32 IBlueprintImporter::ConstructTimelines() {
 			UK2Node_Timeline* Node = nullptr;
 
 			for (UEdGraphNode* Sat : Events->Nodes) {
-				if (UK2Node_Timeline* Already = Cast<UK2Node_Timeline>(Sat); Already != nullptr && Already->TimelineName == FName(*Called)) {
-					Node = Already;
+				{
+					UK2Node_Timeline* Already = Cast<UK2Node_Timeline>(Sat);
+					if (Already != nullptr && Already->TimelineName == FName(*Called)) {
+						Node = Already;
 
-					break;
+						break;
+					}
 				}
 			}
 
@@ -2276,6 +2326,20 @@ int32 IBlueprintImporter::ConstructTimelines() {
 
 			/* And said, so the script's reads of each track land on the pin it was drawn as rather
 			 * than on the property the timeline keeps it in */
+#if UE4_21_BELOW
+			/* A track only learned its own names in 4.22; before that the template names them */
+			for (const FTTFloatTrack& Track : Template->FloatTracks) {
+				Handouts.Add(Template->GetTrackPropertyName(Track.TrackName).ToString(), TPair<TWeakObjectPtr<UK2Node>, FName>(Node, Track.TrackName));
+			}
+
+			for (const FTTVectorTrack& Track : Template->VectorTracks) {
+				Handouts.Add(Template->GetTrackPropertyName(Track.TrackName).ToString(), TPair<TWeakObjectPtr<UK2Node>, FName>(Node, Track.TrackName));
+			}
+
+			for (const FTTLinearColorTrack& Track : Template->LinearColorTracks) {
+				Handouts.Add(Template->GetTrackPropertyName(Track.TrackName).ToString(), TPair<TWeakObjectPtr<UK2Node>, FName>(Node, Track.TrackName));
+			}
+#else
 			for (const FTTFloatTrack& Track : Template->FloatTracks) {
 				Handouts.Add(Track.GetPropertyName().ToString(), TPair<TWeakObjectPtr<UK2Node>, FName>(Node, Track.GetTrackName()));
 			}
@@ -2287,6 +2351,7 @@ int32 IBlueprintImporter::ConstructTimelines() {
 			for (const FTTLinearColorTrack& Track : Template->LinearColorTracks) {
 				Handouts.Add(Track.GetPropertyName().ToString(), TPair<TWeakObjectPtr<UK2Node>, FName>(Node, Track.GetTrackName()));
 			}
+#endif
 
 			Handouts.Add(Template->GetDirectionPropertyName().ToString(), TPair<TWeakObjectPtr<UK2Node>, FName>(Node, TEXT("Direction")));
 
@@ -2302,9 +2367,15 @@ int32 IBlueprintImporter::ConstructTimelines() {
 			}
 
 			/* And everything it calls out as it passes, each a way out of the node */
+#if UE4_21_BELOW
+			for (int32 Index = 0; Index < Template->EventTracks.Num(); ++Index) {
+				Resumes.Add(Template->GetEventTrackFunctionName(Index), TPair<TWeakObjectPtr<UK2Node>, FName>(Node, Template->EventTracks[Index].TrackName));
+			}
+#else
 			for (const FTTEventTrack& Track : Template->EventTracks) {
 				Resumes.Add(Track.GetFunctionName(), TPair<TWeakObjectPtr<UK2Node>, FName>(Node, Track.GetTrackName()));
 			}
+#endif
 		}
 
 		Made++;

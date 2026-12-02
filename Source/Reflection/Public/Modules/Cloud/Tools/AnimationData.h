@@ -59,8 +59,11 @@ inline bool ReadAnimationCurves(USerializerContainer* Container, UAnimSequenceBa
 
 	/* Said in the names an older head drives, where that was asked for, beside the rig's own
 	 * controls where both were */
-	if (const ERDnaCurves Curves = GetModdingAssetSettings().MetaHuman.Curves; WantsLegacyCurves(Curves)) {
-		FReflectionLegacyCurves::Rewrite(FloatCurves, Container->GetAssetName(), KeepsRigControls(Curves));
+	{
+		const ERDnaCurves Curves = GetModdingAssetSettings().MetaHuman.Curves;
+		if (WantsLegacyCurves(Curves)) {
+			FReflectionLegacyCurves::Rewrite(FloatCurves, Container->GetAssetName(), KeepsRigControls(Curves));
+		}
 	}
 
 	int32 UnnamedCurves = 0;
@@ -292,10 +295,13 @@ inline bool ReadAnimationData(USerializerContainer* Container, const bool UseSel
 	 * for an animation data model it does not have, and then settles it while it still holds no
 	 * segments at all. */
 	if (Cast<UAnimMontage>(AnimSequenceBase) == nullptr) {
-		if (const auto& Data = Container->GetAssetData(); Data->HasField(TEXT("SequenceLength"))) {
-			const float SequenceLength = Data->GetNumberField(TEXT("SequenceLength"));
+		{
+			const auto& Data = Container->GetAssetData();
+			if (Data->HasField(TEXT("SequenceLength"))) {
+				const float SequenceLength = Data->GetNumberField(TEXT("SequenceLength"));
 
-			SetAnimSequenceLength(AnimSequenceBase, SequenceLength);
+				SetAnimSequenceLength(AnimSequenceBase, SequenceLength);
+			}
 		}
 	}
 	
@@ -411,13 +417,16 @@ inline bool ReadAnimationData(USerializerContainer* Container, const bool UseSel
 		 * The engine takes a montage getting longer for time put in at the front of it, and moves every
 		 * notify along by as much. Left at the nothing it was made with, the length is first worked out
 		 * when the montage is saved, which moves every notify to the end of it. */
-		if (const float Length = Montage->CalculateSequenceLength(); Length > 0.0f) {
-			TArray<FAnimNotifyEvent> Aside = MoveTemp(Montage->Notifies);
-			Montage->Notifies.Reset();
+		{
+			const float Length = Montage->CalculateSequenceLength();
+			if (Length > 0.0f) {
+				TArray<FAnimNotifyEvent> Aside = MoveTemp(Montage->Notifies);
+				Montage->Notifies.Reset();
 
-			Montage->SetCompositeLength(Length);
+				Montage->SetCompositeLength(Length);
 
-			Montage->Notifies = MoveTemp(Aside);
+				Montage->Notifies = MoveTemp(Aside);
+			}
 		}
 #endif
 

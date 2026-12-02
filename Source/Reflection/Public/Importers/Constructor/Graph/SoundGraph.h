@@ -15,8 +15,9 @@ public:
 	/* Creates an empty USoundNode, null when this engine has no class for the type */
 	static USoundNode* CreateEmptyNode(FName Name, FName Type, USoundCue* SoundCue);
 
-	/* Points out, once a session, that the project never configured its sound groups */
-	static void NotifySoundGroupsUnconfigured();
+	/* Points out, once a session, that the source game configured sound groups the project does
+	 * not have. SourcePath is any path in the source game, which is where its config is looked for. */
+	static void NotifySoundGroupsUnconfigured(const FString& SourcePath = FString());
 
 	void ConstructNodes(USoundCue* SoundCue, TMap<FString, USoundNode*>& OutNodes);
 	void SetupNodes(const USoundCue* SoundCueAsset, TMap<FString, USoundNode*> SoundCueNodes);

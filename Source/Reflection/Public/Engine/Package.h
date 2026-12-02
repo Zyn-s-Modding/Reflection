@@ -7,7 +7,10 @@
 #include "Importers/Constructor/Asset.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Engine/FontFace.h"
+/* Niagara on the oldest engines has no effect types yet */
+#if !UE4_21_BELOW
 #include "NiagaraEffectType.h"
+#endif
 
 #include "Engine/StaticMesh.h"
 
@@ -171,7 +174,7 @@ inline bool SavePackage(UPackage* Package) {
 
 	return UPackage::SavePackage(Package, nullptr, *PackageFileName, SaveArgs);
 #else
-	UPackage::SavePackage(Package, nullptr, RF_Standalone, *PackageFileName);
+	return UPackage::SavePackage(Package, nullptr, RF_Standalone, *PackageFileName);
 #endif
 }
 
@@ -214,11 +217,13 @@ inline bool HandleAssetCreation(UObject* Asset, UPackage* Package, const bool bB
 	// Niagara effect types expect MemberProperty on the change event.
 	if (!bPostEditChange) {
 		/* Finished by the importer, which calls PostEditChange once the asset is whole */
+#if !UE4_21_BELOW
 	} else if (Asset->IsA<UNiagaraEffectType>()) {
 		if (FProperty* Settings = FindFProperty<FProperty>(Asset->GetClass(), TEXT("UpdateFrequency"))) {
 			FPropertyChangedEvent Change(Settings);
 			Asset->PostEditChangeProperty(Change);
 		}
+#endif
 	} else if (!Asset->IsA<UFontFace>() || FSlateApplication::IsInitialized()) {
 		Asset->PostEditChange();
 	}

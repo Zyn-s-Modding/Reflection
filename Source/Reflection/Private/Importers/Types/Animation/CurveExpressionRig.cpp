@@ -155,11 +155,14 @@ bool FCurveExpressionRig::Build(UControlRigBlueprint* Blueprint, const TArray<TS
 		 * Cloud lists the constants as the expression reached them. */
 		TArray<FString> Order;
 
-		if (const TArray<TSharedPtr<FJsonValue>>* Constants = nullptr; Entry->TryGetArrayField(TEXT("constants"), Constants)) {
-			for (const TSharedPtr<FJsonValue>& One : *Constants) {
-				FString Read;
+		{
+			const TArray<TSharedPtr<FJsonValue>>* Constants = nullptr;
+			if (Entry->TryGetArrayField(TEXT("constants"), Constants)) {
+				for (const TSharedPtr<FJsonValue>& One : *Constants) {
+					FString Read;
 
-				if (One.IsValid() && One->TryGetString(Read)) Order.AddUnique(Read);
+					if (One.IsValid() && One->TryGetString(Read)) Order.AddUnique(Read);
+				}
 			}
 		}
 

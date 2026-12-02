@@ -14,11 +14,20 @@ bool ICurveLinearColorAtlasImporter::Import() {
 
 	UCurveLinearColorAtlas* Object = Create<UCurveLinearColorAtlas>();
 #if !UE5_6_BEYOND
+#if UE4_21_BELOW
+	/* The atlas was 8 bit before 4.22 */
+	Object->Source.Init(Width, Height, 1, 1, TSF_BGRA8);
+	const int32 TextureDataSize = Object->Source.CalcMipSize(0);
+	Object->SrcData.AddUninitialized(TextureDataSize);
+	uint32* TextureData = reinterpret_cast<uint32*>(Object->Source.LockMip(0));
+	FColor InitColor(FColor::White);
+#else
 	Object->Source.Init(Width, Height, 1, 1, TSF_RGBA16F);
 	const int32 TextureDataSize = Object->Source.CalcMipSize(0);
 	Object->SrcData.AddUninitialized(TextureDataSize);
 	uint32* TextureData = reinterpret_cast<uint32*>(Object->Source.LockMip(0));
 	FFloat16Color InitColor(FLinearColor::White);
+#endif
 	for (uint32 y = 0; y < Object->TextureSize; y++) {
 		for (uint32 x = 0; x < Object->TextureSize; x++) {
 			Object->SrcData[x * Object->TextureSize + y] = InitColor;

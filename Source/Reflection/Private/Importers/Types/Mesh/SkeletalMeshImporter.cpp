@@ -1,7 +1,10 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Mesh/SkeletalMeshImporter.h"
+#include "Engine/Compatibility.h" /* engine version macros */
+#if !UE4_21_BELOW
 #include "Rendering/SkeletalMeshLODImporterData.h"
+#endif
 #include "Animation/MorphTarget.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "Engine/AssetCompatibility.h"
@@ -56,7 +59,12 @@ namespace {
 	const TArray<UMorphTarget*>& MeshMorphTargets(const USkeletalMesh* Mesh) { return Mesh->MorphTargets; }
 #endif
 
-#if UE4_24_BELOW
+#if UE4_21_BELOW
+	/* Nothing keeps what a LOD was imported from before 4.22: it is used while importing and gone */
+	bool IsMeshLodImportedDataEmpty(const USkeletalMesh* Mesh, const int32 Lod) { return true; }
+	void LoadMeshLodImportedData(const USkeletalMesh* Mesh, const int32 Lod, FSkeletalMeshImportData& Out) {}
+	void SaveMeshLodImportedData(const USkeletalMesh* Mesh, const int32 Lod, FSkeletalMeshImportData& In) {}
+#elif UE4_24_BELOW
 	FSkeletalMeshLODModel* MeshLodModel(const USkeletalMesh* Mesh, const int32 Lod) {
 		FSkeletalMeshModel* Model = Mesh->GetImportedModel();
 
@@ -416,7 +424,13 @@ int32 ISkeletalMeshImporter::BuildMorphTargets(USkeletalMesh* SkeletalMesh, cons
 
 				if (!MorphTarget->HasValidData()) continue;
 
+#if UE4_21_BELOW
+				/* Registering says nothing back before 4.22 */
+				SkeletalMesh->RegisterMorphTarget(MorphTarget);
+				bRegistered = true;
+#else
 				bRegistered |= SkeletalMesh->RegisterMorphTarget(MorphTarget, false);
+#endif
 #else
 				/* A shape is the base points with the morph applied, named by the points it moved.
 				 * The two are read side by side, so a point may only be named once. */

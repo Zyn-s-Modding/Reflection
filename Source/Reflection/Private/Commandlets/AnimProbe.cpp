@@ -1,7 +1,11 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "CoreMinimal.h"
+#include "Engine/Compatibility.h" /* engine version macros */
+#include "Engine/AssetCompatibility.h" /* MeshRefSkeleton */
+#include "GameFramework/WorldSettings.h"
 #include "Misc/Parse.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/PackageName.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
@@ -33,7 +37,11 @@ namespace ReflectAnimProbe {
 	USkeletalMeshComponent* MakeComponent(UWorld* World, AActor* Holder, USkeletalMesh* Mesh) {
 		USkeletalMeshComponent* Component = NewObject<USkeletalMeshComponent>(Holder);
 		Component->SetSkeletalMesh(Mesh);
+#if UE4_21_BELOW
+		Component->MeshComponentUpdateFlag = EMeshComponentUpdateFlag::AlwaysTickPoseAndRefreshBones;
+#else
 		Component->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+#endif
 		Component->bEnableUpdateRateOptimizations = false;
 		Component->SetUpdateAnimationInEditor(true);
 		return Component;
@@ -66,11 +74,20 @@ namespace ReflectAnimProbe {
 		UE_LOG(LogReflectAnimProbe, Display, TEXT("%s: %d bone(s) compared, worst %.3f cm at \"%s\""), Label, Compared, Worst, *WorstBone.ToString());
 	}
 
+	/* The component's mesh went behind an accessor in 5.1 */
+	USkeletalMesh* MeshOf(const USkeletalMeshComponent* Component) {
+#if UE5_1_BEYOND
+		return Component->GetSkeletalMeshAsset();
+#else
+		return Component->SkeletalMesh;
+#endif
+	}
+
 	TArray<FName> BoneNames(const USkeletalMeshComponent* Component) {
 		TArray<FName> Names;
-		if (Component->GetSkeletalMeshAsset() == nullptr) return Names;
+		if (MeshOf(Component) == nullptr) return Names;
 
-		const FReferenceSkeleton& Skeleton = Component->GetSkeletalMeshAsset()->GetRefSkeleton();
+		const FReferenceSkeleton& Skeleton = MeshRefSkeleton(MeshOf(Component));
 		for (int32 Index = 0; Index < Skeleton.GetNum(); ++Index) Names.Add(Skeleton.GetBoneName(Index));
 
 		return Names;
@@ -182,8 +199,8 @@ bool RunAnimProbe(const FString& Params, int32& OutResult) {
 	 * off its bind pose relative to its parent: bones only the body has, which nothing in the
 	 * animation reaches, are what a rig drives, and a rig that does nothing leaves them at zero */
 	FString BoneFilter;
-	if (FParse::Value(*Params, TEXT("probebones="), BoneFilter) && !BoneFilter.IsEmpty() && Body->GetSkeletalMeshAsset() != nullptr) {
-		const FReferenceSkeleton& Skeleton = Body->GetSkeletalMeshAsset()->GetRefSkeleton();
+	if (FParse::Value(*Params, TEXT("probebones="), BoneFilter) && !BoneFilter.IsEmpty() && MeshOf(Body) != nullptr) {
+		const FReferenceSkeleton& Skeleton = MeshRefSkeleton(MeshOf(Body));
 		const TArray<FTransform>& Bind = Skeleton.GetRefBonePose();
 
 		for (int32 Index = 0; Index < Skeleton.GetNum(); ++Index) {
@@ -205,7 +222,7 @@ bool RunAnimProbe(const FString& Params, int32& OutResult) {
 		Compare(TEXT("head against the body"), Head, Body, HeadBones);
 
 		/* And against its own bind pose, which is where a head that doesn't follow stays */
-		USkeletalMeshComponent* Still = MakeComponent(World, Holder, Head->GetSkeletalMeshAsset());
+		USkeletalMeshComponent* Still = MakeComponent(World, Holder, MeshOf(Head));
 		Still->AttachToComponent(Body, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
 		Still->RegisterComponentWithWorld(World);
 		Still->SetAnimationMode(EAnimationMode::AnimationSingleNode);

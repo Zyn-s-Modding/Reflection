@@ -45,7 +45,7 @@
 #endif
 #include "StaticMeshResources.h"
 #include "Components/SplineMeshComponent.h"
-#include "AssetRegistry/AssetRegistryModule.h"
+#include "Engine/Compatibility.h" /* the asset registry, from wherever this engine keeps it */
 #include "Misc/Parse.h"
 #include "Settings/Runtime.h"
 
@@ -264,13 +264,16 @@ UObject* UObjectSerializer::SpawnExport(FUObjectExport* Export, const bool bOnly
 	const TArray<FName> TreeSegments = Export->GetOuterTreeSegments(true);
 
 	if (TreeSegments.Num() > 0) {
-		if (FUObjectExport* OuterExport = PropertySerializer->ExportsContainer->FindByTreeSegment(TreeSegments); OuterExport->IsJsonValid() && !IsEmpty(OuterExport->JsonObject->Values)) {
-			if (OuterExport->Object == nullptr) {
-				SpawnExport(OuterExport);
-			}
+		{
+			FUObjectExport* OuterExport = PropertySerializer->ExportsContainer->FindByTreeSegment(TreeSegments);
+			if (OuterExport->IsJsonValid() && !IsEmpty(OuterExport->JsonObject->Values)) {
+				if (OuterExport->Object == nullptr) {
+					SpawnExport(OuterExport);
+				}
 
-			if (OuterExport->Object) {
-				ObjectOuter = OuterExport->Object;
+				if (OuterExport->Object) {
+					ObjectOuter = OuterExport->Object;
+				}
 			}
 		}
 	}
@@ -280,12 +283,15 @@ UObject* UObjectSerializer::SpawnExport(FUObjectExport* Export, const bool bOnly
 
 	/* Never itself, which is what a name alone hands back when an object is called what its outer is */
 	if (!bWalkedToOuter) {
-		if (FUObjectExport* OuterExport = PropertySerializer->ExportsContainer->FindOther(FName(*Outer), Export); !Outer.IsEmpty() && OuterExport->JsonObject.IsValid()) {
-			if (OuterExport->Object == nullptr) {
-				SpawnExport(OuterExport);
-			}
+		{
+			FUObjectExport* OuterExport = PropertySerializer->ExportsContainer->FindOther(FName(*Outer), Export);
+			if (!Outer.IsEmpty() && OuterExport->JsonObject.IsValid()) {
+				if (OuterExport->Object == nullptr) {
+					SpawnExport(OuterExport);
+				}
 
-			ObjectOuter = OuterExport->Object;
+				ObjectOuter = OuterExport->Object;
+			}
 		}
 	}
 
@@ -294,13 +300,16 @@ UObject* UObjectSerializer::SpawnExport(FUObjectExport* Export, const bool bOnly
 		FString PotentialBPName;
 		Outer.Split("_C", &PotentialBPName, nullptr, ESearchCase::CaseSensitive, ESearchDir::FromEnd);
 
-		if (FUObjectExport* OuterExport = PropertySerializer->ExportsContainer->Find(PotentialBPName); OuterExport->JsonObject.IsValid() && !IsEmpty(OuterExport->JsonObject->Values)) {
-			if (OuterExport->Object == nullptr) {
-				SpawnExport(OuterExport);
-			}
+		{
+			FUObjectExport* OuterExport = PropertySerializer->ExportsContainer->Find(PotentialBPName);
+			if (OuterExport->JsonObject.IsValid() && !IsEmpty(OuterExport->JsonObject->Values)) {
+				if (OuterExport->Object == nullptr) {
+					SpawnExport(OuterExport);
+				}
 
-			if (OuterExport->Object) {
-				ObjectOuter = OuterExport->Object;
+				if (OuterExport->Object) {
+					ObjectOuter = OuterExport->Object;
+				}
 			}
 		}
 	}
@@ -515,25 +524,31 @@ void UObjectSerializer::DeserializeExport(FUObjectExport* Export, TMap<TSharedPt
 	const FString Outer = GetOuterFromObjectOuter(ExportObject->TryGetField(TEXT("Outer")));
 	UObject* ObjectOuter = nullptr;
 
-	if (FUObjectExport* FoundExport = PropertySerializer->ExportsContainer->Find(Outer); FoundExport->JsonObject.IsValid()) {
-		if (FoundExport->Object == nullptr) {
-			DeserializeExport(FoundExport, ExportsMap);
+	{
+		FUObjectExport* FoundExport = PropertySerializer->ExportsContainer->Find(Outer);
+		if (FoundExport->JsonObject.IsValid()) {
+			if (FoundExport->Object == nullptr) {
+				DeserializeExport(FoundExport, ExportsMap);
+			}
+			
+			UObject* FoundObject = FoundExport->Object;
+			ObjectOuter = FoundObject;
 		}
-		
-		UObject* FoundObject = FoundExport->Object;
-		ObjectOuter = FoundObject;
 	}
 
 	const TArray<FName> TreeSegments = Export->GetOuterTreeSegments(true);
 
 	if (TreeSegments.Num() > 0) {
-		if (FUObjectExport* FoundExport = PropertySerializer->ExportsContainer->FindByTreeSegment(TreeSegments); FoundExport->IsJsonValid() && !IsEmpty(FoundExport->JsonObject->Values)) {
-			if (FoundExport->Object == nullptr) {
-				DeserializeExport(FoundExport, ExportsMap);
+		{
+			FUObjectExport* FoundExport = PropertySerializer->ExportsContainer->FindByTreeSegment(TreeSegments);
+			if (FoundExport->IsJsonValid() && !IsEmpty(FoundExport->JsonObject->Values)) {
+				if (FoundExport->Object == nullptr) {
+					DeserializeExport(FoundExport, ExportsMap);
+				}
+			
+				UObject* FoundObject = FoundExport->Object;
+				ObjectOuter = FoundObject;
 			}
-		
-			UObject* FoundObject = FoundExport->Object;
-			ObjectOuter = FoundObject;
 		}
 	}
 
@@ -587,7 +602,7 @@ static TArray<FPaintedVertex> BuildPaintedVertices(UStaticMesh* StaticMesh, cons
 
 	if (StaticMesh == nullptr) return Painted;
 
-	FMeshDescription* MeshDescription = StaticMesh->IsMeshDescriptionValid(LodIndex) ? StaticMesh->GetMeshDescription(LodIndex) : nullptr;
+	FMeshDescription* MeshDescription = GetMeshDescriptionOf(StaticMesh, LodIndex);
 
 	if (MeshDescription == nullptr) {
 		UE_LOG(LogReflectionObjectSerializer, Warning, TEXT("\"%s\" LOD%d holds no mesh description, so there is nothing to say where its %d cooked colour(s) were painted"), *StaticMesh->GetName(), LodIndex, Colors.Num());
@@ -780,9 +795,9 @@ static bool BakeSplineMeshColors(USplineMeshComponent* SplineMesh, const TArray<
 		for (int32 Lod = 0; Lod < LodColors.Num(); ++Lod) {
 			const TArray<FColor>& Colors = LodColors[Lod];
 
-			if (Colors.Num() == 0 || !Baked->IsMeshDescriptionValid(Lod)) continue;
+			if (Colors.Num() == 0) continue;
 
-			FMeshDescription* Description = Baked->GetMeshDescription(Lod);
+			FMeshDescription* Description = GetMeshDescriptionOf(Baked, Lod);
 
 			if (Description == nullptr || Description->Vertices().Num() != Colors.Num()) {
 				UE_LOG(LogReflectionObjectSerializer, Warning, TEXT("\"%s\" LOD%d describes %d vertices and the game painted %d, so that LOD keeps the mesh's own colours"), *Source->GetName(), Lod, Description != nullptr ? Description->Vertices().Num() : 0, Colors.Num());
@@ -796,7 +811,7 @@ static bool BakeSplineMeshColors(USplineMeshComponent* SplineMesh, const TArray<
 				InstanceColors[InstanceID] = FVector4f(FLinearColor(Colors[Description->GetVertexInstanceVertex(InstanceID).GetValue()]));
 			}
 
-			Baked->CommitMeshDescription(Lod);
+			CommitMeshDescriptionOf(Baked, Lod);
 		}
 
 		Baked->Build(false);
@@ -878,11 +893,14 @@ void UObjectSerializer::DeserializeObjectProperties(const TSharedPtr<FJsonObject
 		if (!HasHandledProperty && PropertyName != "LODParentPrimitive" && PropertyName != "bIsCookedForEditor") {
 			/* Called something else by the source (Resources/ReflectionFields.json) */
 			if (Properties.IsValid() && !Properties->HasField(PropertyName)) {
-				if (const TSharedPtr<FJsonValue> Aliased = FImportIssues::AliasedValue(ObjectClass, PropertyName, *Properties); Aliased.IsValid()) {
-					FJsonObject Renamed;
-					Renamed.SetField(PropertyName, Aliased);
-					PropertySerializer->DeserializePropertyField(Property, Renamed, PropertyName, Object, Object);
-					continue;
+				{
+					const TSharedPtr<FJsonValue> Aliased = FImportIssues::AliasedValue(ObjectClass, PropertyName, *Properties);
+					if (Aliased.IsValid()) {
+						FJsonObject Renamed;
+						Renamed.SetField(PropertyName, Aliased);
+						PropertySerializer->DeserializePropertyField(Property, Renamed, PropertyName, Object, Object);
+						continue;
+					}
 				}
 			}
 			PropertySerializer->DeserializePropertyField(Property, *Properties, PropertyName, Object, Object);
@@ -1066,8 +1084,11 @@ void UObjectSerializer::DeserializeObjectProperties(const TSharedPtr<FJsonObject
 		TArray<TSharedPtr<FJsonValue>> ObjectLODData = Properties->GetArrayField(TEXT("LODData"));
 
 		/* An override on a spline mesh would draw white, so its colours go into a copy of the mesh */
-		if (USplineMeshComponent* SplineMesh = Cast<USplineMeshComponent>(StaticMeshComponent); SplineMesh != nullptr && BakeSplineMeshColors(SplineMesh, ObjectLODData)) {
-			return;
+		{
+			USplineMeshComponent* SplineMesh = Cast<USplineMeshComponent>(StaticMeshComponent);
+			if (SplineMesh != nullptr && BakeSplineMeshColors(SplineMesh, ObjectLODData)) {
+				return;
+			}
 		}
 
 		int CurrentLOD = -1;

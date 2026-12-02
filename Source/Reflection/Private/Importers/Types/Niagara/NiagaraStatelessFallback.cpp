@@ -3,8 +3,13 @@
 #include "NiagaraStatelessFallback.h"
 #include "Engine/Compatibility.h"
 
+/* Niagara as it shipped from 4.22 on; the experimental plugin before that is shaped too differently */
+#if !UE4_21_BELOW
+
+#include "Engine/Compatibility.h"
+
 #if UE5_1_BEYOND && WITH_EDITORONLY_DATA
-#include "AssetRegistry/AssetRegistryModule.h"
+#include "Engine/Compatibility.h" /* the asset registry, from wherever this engine keeps it */
 #include "Containers/ExportContainer.h"
 #include "Curves/RichCurve.h"
 #include "EdGraph/EdGraphPin.h"
@@ -123,7 +128,7 @@ namespace {
 				FDefault Default;
 				if (Value.IsValid() && Value->TryGetNumber(Number)) {
 					Default = FDefault(float(Number));
-				} else if (Value.IsValid() && Value->TryGetArray(Parts) && !Parts->IsEmpty()) {
+				} else if (Value.IsValid() && Value->TryGetArray(Parts) && !IsEmptyOf(*Parts)) {
 					FVector4f Vector(0, 0, 0, 0);
 					for (int32 Index = 0; Index < FMath::Min(4, Parts->Num()); ++Index) {
 						double Part = 0;
@@ -544,7 +549,7 @@ namespace {
 			return SetLiteral(Node, InputName, Default.Value * Factor);
 		}
 
-		if (!bLink && !MinValue.IsValid() && !MaxValue.IsValid() && (Values == nullptr || Values->IsEmpty())) {
+		if (!bLink && !MinValue.IsValid() && !MaxValue.IsValid() && (Values == nullptr || IsEmptyOf(*Values))) {
 			/* Nothing written means the class default, as a constant whatever the mode */
 			if (Default.bSet && (Default.bApplyWhenOmitted || !Mode.IsEmpty() || bScaled)) {
 				UsedDefault(Default, TEXT("no value written"));
@@ -591,7 +596,7 @@ namespace {
 		FVector4f Min, Max;
 		const bool bMin = MinValue.IsValid() && ReadSample(*MinValue, Min);
 		const bool bMax = MaxValue.IsValid() && ReadSample(*MaxValue, Max);
-		if (Values != nullptr && !Values->IsEmpty()) {
+		if (Values != nullptr && !IsEmptyOf(*Values)) {
 			if (!(*Values)[0].IsValid() || !ReadSample(*(*Values)[0], Min)) return Fail(InputName, TEXT("unreadable value"));
 			Max = Min;
 			if (Values->Num() > 1 && (!(*Values)[1].IsValid() || !ReadSample(*(*Values)[1], Max))) return Fail(InputName, TEXT("unreadable value"));
@@ -635,7 +640,7 @@ namespace {
 		}
 
 		const TArray<TSharedPtr<FJsonValue>>* Bytes = nullptr;
-		if (!Binding->TryGetArrayField(TEXT("DefaultValue"), Bytes) || Bytes->IsEmpty() || Bytes->Num() % 4 != 0) return Range;
+		if (!Binding->TryGetArrayField(TEXT("DefaultValue"), Bytes) || IsEmptyOf(*Bytes) || Bytes->Num() % 4 != 0) return Range;
 		TArray<uint8> Raw;
 		for (const TSharedPtr<FJsonValue>& Byte : *Bytes) {
 			double Number = 0;
@@ -744,34 +749,37 @@ namespace {
 		UNiagaraNodeFunctionCall* State = AddModule(Graph, EUsage::EmitterUpdateScript, TEXT("Modules/Emitter/EmitterState"));
 		if (State == nullptr) {
 			Unmapped.Add(TEXT("Emitter State"));
-		} else if (const FJsonObject* Settings = ObjectField(Properties, TEXT("EmitterState")); Settings == nullptr) {
-			GModule = TEXT("EmitterState");
-			const FDefault Duration = DefaultFor(TEXT("LoopDuration"));
-			if (Duration.bSet) {
-				UsedDefault(Duration, TEXT("the export has no Emitter State"));
-				SetLiteral(State, TEXT("Loop Duration"), Duration.Value);
-			} else {
-				Note(TEXT("Loop Duration"), TEXT("the export has no Emitter State and no class default is known; the 5.4 module's own is used"));
-			}
 		} else {
-			FString Loop;
-			Settings->TryGetStringField(TEXT("LoopBehavior"), Loop);
-			Loop = LeafEnum(Loop);
-			GModule = TEXT("EmitterState");
-			const bool bLifecycle = SetNamedSwitch(State, TEXT("Life Cycle Mode"), TEXT("Self"));
-			const bool bLoop = Loop.IsEmpty() || SetNamedSwitch(State, TEXT("Loop Behavior"), Loop);
-			/* 6.0 loops every second by default and 5.4's module every five */
-			const bool bDuration = SetDistribution(State, TEXT("Loop Duration"), ObjectField(*Settings, TEXT("LoopDuration")), DefaultFor(TEXT("LoopDuration")));
-			double LoopCount = 0;
-			if (Settings->TryGetNumberField(TEXT("LoopCount"), LoopCount)) SetLiteral(State, TEXT("Loop Count"), FVector4f(LoopCount, LoopCount, LoopCount, LoopCount));
-			for (const TCHAR* Unhandled : {TEXT("LoopDurationMode"), TEXT("InactiveResponse"), TEXT("bEnableDistanceCulling"), TEXT("bMaxDistanceEnabled"), TEXT("bMinDistanceEnabled")}) {
-				if (Settings->HasField(Unhandled)) Note(Unhandled, TEXT("not converted"));
+			const FJsonObject* Settings = ObjectField(Properties, TEXT("EmitterState"));
+			if (Settings == nullptr) {
+				GModule = TEXT("EmitterState");
+				const FDefault Duration = DefaultFor(TEXT("LoopDuration"));
+				if (Duration.bSet) {
+					UsedDefault(Duration, TEXT("the export has no Emitter State"));
+					SetLiteral(State, TEXT("Loop Duration"), Duration.Value);
+				} else {
+					Note(TEXT("Loop Duration"), TEXT("the export has no Emitter State and no class default is known; the 5.4 module's own is used"));
+				}
+			} else {
+				FString Loop;
+				Settings->TryGetStringField(TEXT("LoopBehavior"), Loop);
+				Loop = LeafEnum(Loop);
+				GModule = TEXT("EmitterState");
+				const bool bLifecycle = SetNamedSwitch(State, TEXT("Life Cycle Mode"), TEXT("Self"));
+				const bool bLoop = Loop.IsEmpty() || SetNamedSwitch(State, TEXT("Loop Behavior"), Loop);
+				/* 6.0 loops every second by default and 5.4's module every five */
+				const bool bDuration = SetDistribution(State, TEXT("Loop Duration"), ObjectField(*Settings, TEXT("LoopDuration")), DefaultFor(TEXT("LoopDuration")));
+				double LoopCount = 0;
+				if (Settings->TryGetNumberField(TEXT("LoopCount"), LoopCount)) SetLiteral(State, TEXT("Loop Count"), FVector4f(LoopCount, LoopCount, LoopCount, LoopCount));
+				for (const TCHAR* Unhandled : {TEXT("LoopDurationMode"), TEXT("InactiveResponse"), TEXT("bEnableDistanceCulling"), TEXT("bMaxDistanceEnabled"), TEXT("bMinDistanceEnabled")}) {
+					if (Settings->HasField(Unhandled)) Note(Unhandled, TEXT("not converted"));
+				}
+				bool bDelay = false;
+				Settings->TryGetBoolField(TEXT("bLoopDelayEnabled"), bDelay);
+				const bool bDelaySet = !bDelay || (SetSwitch(State, TEXT("UseLoopDelay"), FString(TEXT("true")))
+					&& SetDistribution(State, TEXT("Loop Delay"), ObjectField(*Settings, TEXT("LoopDelay")), DefaultFor(TEXT("LoopDelay"))));
+				if (!bLifecycle || !bLoop || !bDuration || !bDelaySet) Unmapped.Add(TEXT("some Emitter State inputs"));
 			}
-			bool bDelay = false;
-			Settings->TryGetBoolField(TEXT("bLoopDelayEnabled"), bDelay);
-			const bool bDelaySet = !bDelay || (SetSwitch(State, TEXT("UseLoopDelay"), FString(TEXT("true")))
-				&& SetDistribution(State, TEXT("Loop Delay"), ObjectField(*Settings, TEXT("LoopDelay")), DefaultFor(TEXT("LoopDelay"))));
-			if (!bLifecycle || !bLoop || !bDuration || !bDelaySet) Unmapped.Add(TEXT("some Emitter State inputs"));
 		}
 
 		const TArray<TSharedPtr<FJsonValue>>* Spawns = nullptr;
@@ -834,13 +842,19 @@ namespace {
 		FVector4f Min(Default, Default, Default, Default);
 		FVector4f Max = Min;
 		const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
-		if (Distribution->TryGetArrayField(TEXT("Values"), Values) && !Values->IsEmpty()) {
+		if (Distribution->TryGetArrayField(TEXT("Values"), Values) && !IsEmptyOf(*Values)) {
 			if (Values->Num() > 2 || !(*Values)[0].IsValid() || !ReadSample(*(*Values)[0], Min)) return false;
 			Max = Min;
 			if (Values->Num() > 1 && (!(*Values)[1].IsValid() || !ReadSample(*(*Values)[1], Max))) return false;
 		} else {
-			if (const TSharedPtr<FJsonValue> Field = Distribution->TryGetField(TEXT("Min")); Field.IsValid() && !ReadSample(*Field, Min)) return false;
-			if (const TSharedPtr<FJsonValue> Field = Distribution->TryGetField(TEXT("Max")); Field.IsValid() && !ReadSample(*Field, Max)) return false;
+			{
+				const TSharedPtr<FJsonValue> Field = Distribution->TryGetField(TEXT("Min"));
+				if (Field.IsValid() && !ReadSample(*Field, Min)) return false;
+			}
+			{
+				const TSharedPtr<FJsonValue> Field = Distribution->TryGetField(TEXT("Max"));
+				if (Field.IsValid() && !ReadSample(*Field, Max)) return false;
+			}
 		}
 
 		if (!FMath::IsNearlyEqual(Min.X, Max.X)) return false;
@@ -925,7 +939,7 @@ namespace {
 		for (UNiagaraRendererProperties* Renderer : Emitter.GetLatestEmitterData()->GetRenderers()) {
 			if (UNiagaraLightRendererProperties* Light = Cast<UNiagaraLightRendererProperties>(Renderer)) Lights.Add(Light);
 		}
-		if (Lights.IsEmpty()) return Fail(TEXT("Lights"), TEXT("no light renderer to carry them"));
+		if (IsEmptyOf(Lights)) return Fail(TEXT("Lights"), TEXT("no light renderer to carry them"));
 
 		const float DefaultRadius = FNiagaraConstants::GetAttributeWithDefaultValue(SYS_PARAM_PARTICLES_LIGHT_RADIUS).GetValue<float>();
 		bool bComplete = true;
@@ -1206,7 +1220,7 @@ namespace {
 	 * are then the same name. */
 	FString PlainName(FString Name) {
 		Name.RemoveFromStart(TEXT("Module."));
-		if (Name.Len() > 1 && Name[0] == TEXT('b') && FChar::IsUpper(Name[1])) Name.RightChopInline(1);
+		if (Name.Len() > 1 && Name[0] == TEXT('b') && FChar::IsUpper(Name[1])) RightChopInline(Name, 1);
 		Name.RemoveFromEnd(TEXT("Distribution"));
 		Name.ReplaceInline(TEXT(" "), TEXT(""));
 		Name.ReplaceInline(TEXT("_"), TEXT(""));
@@ -1541,7 +1555,7 @@ namespace {
 		GLightColorScale = FVector4f(1, 1, 1, 1);
 		bGLightColorScaleApplied = false;
 		const TArray<UNiagaraRendererProperties*>& Drawn = Data->GetRenderers();
-		const bool bOnlyLights = !Drawn.IsEmpty() && !Drawn.ContainsByPredicate([](const UNiagaraRendererProperties* Renderer) {
+		const bool bOnlyLights = !IsEmptyOf(Drawn) && !Drawn.ContainsByPredicate([](const UNiagaraRendererProperties* Renderer) {
 			return !Renderer->IsA<UNiagaraLightRendererProperties>();
 		});
 		for (int32 Index = 0; bOnlyLights && Modules != nullptr && Index < Modules->Num(); ++Index) {
@@ -1668,7 +1682,7 @@ bool FNiagaraStatelessFallback::Convert(UNiagaraSystem& System, const FJsonObjec
 	if (Converted > 0) {
 		bConverted = true;
 		UE_LOG(LogReflection, Display, TEXT("Converted %d stateless Niagara emitter(s) to standard emitters in %s"), Converted, *System.GetName());
-		if (!Unmapped.IsEmpty() || !InputIssues.IsEmpty()) {
+		if (!IsEmptyOf(Unmapped) || !IsEmptyOf(InputIssues)) {
 			TArray<FString> Details = Unmapped.Array();
 			Details.Append(InputIssues);
 			Details.Sort();
@@ -1676,13 +1690,13 @@ bool FNiagaraStatelessFallback::Convert(UNiagaraSystem& System, const FJsonObjec
 			UE_LOG(LogReflection, Warning, TEXT("Some stateless Niagara settings in %s could not be converted: %s"), *System.GetName(), *Detail);
 			FImportIssues::Report(EImportIssue::Data, TEXT("Some stateless Niagara settings could not be converted"), Detail);
 		}
-		if (!InputNotes.IsEmpty()) {
+		if (!IsEmptyOf(InputNotes)) {
 			InputNotes.Sort();
 			const FString Detail = FString::Join(InputNotes, TEXT(", "));
 			UE_LOG(LogReflection, Display, TEXT("Stateless Niagara settings in %s carried over approximately: %s"), *System.GetName(), *Detail);
 			FImportIssues::Report(EImportIssue::Data, TEXT("Some stateless Niagara settings were carried over approximately or left out"), Detail);
 		}
-		if (!DefaultsUsed.IsEmpty()) {
+		if (!IsEmptyOf(DefaultsUsed)) {
 			DefaultsUsed.Sort();
 			const FString Detail = FString::Join(DefaultsUsed, TEXT(", "));
 			UE_LOG(LogReflection, Display, TEXT("Stateless Niagara fields left out of %s were filled with class defaults from NiagaraStatelessDefaults.json: %s"), *System.GetName(), *Detail);
@@ -1692,3 +1706,5 @@ bool FNiagaraStatelessFallback::Convert(UNiagaraSystem& System, const FJsonObjec
 #endif
 	return true;
 }
+
+#endif

@@ -87,6 +87,11 @@ void FReflectionModule::StartupModule() {
     	LevelEditorModule.GetToolBarExtensibilityManager()->AddExtender(ToolbarExtender);
 	}
 #endif
+
+	/* The Content Browser's right click menu, which isn't a tool menu yet before 4.26 */
+#if UE4_25_BELOW
+	UReflectionToolbar::RegisterUE4ContextMenus();
+#endif
 	
 	GReflectionVersioning.Update();
 	GReflectionRuntime.Update();
@@ -128,6 +133,10 @@ void FReflectionModule::ShutdownModule() {
 #if !UE4_23_BELOW
 	UToolMenus::UnRegisterStartupCallback(this);
 	UToolMenus::UnregisterOwner(this);
+#endif
+
+#if UE4_25_BELOW
+	UReflectionToolbar::UnregisterUE4ContextMenus();
 #endif
 
 	FSupportedAssetsTab::Unregister();

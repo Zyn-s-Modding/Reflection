@@ -224,8 +224,11 @@ TSharedPtr<FJsonObject> Cloud::Export::GetRawBlocking(const FString& Path, const
 	/* Already asked for by a run or an import further up, and quite likely already here. Only the
 	 * plain form is ever fetched ahead, so anything asking with more than the path asks itself. */
 	if (Parameters.Num() == 0 && Headers.Num() == 0) {
-		if (TSharedPtr<FJsonObject> Fetched; FCloudPrefetch::TakeRaw(Path, Fetched)) {
-			return Fetched;
+		{
+			TSharedPtr<FJsonObject> Fetched;
+			if (FCloudPrefetch::TakeRaw(Path, Fetched)) {
+				return Fetched;
+			}
 		}
 	}
 
@@ -414,8 +417,11 @@ TArray<uint8> Cloud::Export::GetDnaBlocking(const FString& Path) {
 	/* This engine's own RigLogic is what wrote the cook, so it reads it as it stands */
 	return Fetch(false);
 #else
-	if (TArray<uint8> Rebuilt = Fetch(true); Rebuilt.Num() != 0) {
-		return Rebuilt;
+	{
+		TArray<uint8> Rebuilt = Fetch(true);
+		if (Rebuilt.Num() != 0) {
+			return Rebuilt;
+		}
 	}
 
 	UE_LOG(LogReflection, Warning,
@@ -454,8 +460,11 @@ TSharedPtr<FJsonObject> Cloud::Export::GetStaticMeshBlocking(const FString& Path
 bool Cloud::Export::GetBinaryBlocking(const FString& Path, const FString& ContentType, TArray<uint8>& OutData, const FString& Named, FString* OutContentType) {
 	/* A texture's pixels are asked for as soon as its export is in, since encoding them is the
 	 * slowest thing Cloud does */
-	if (bool bResult = false; FCloudPrefetch::TakeBinary(Path, ContentType, Named, OutData, bResult, OutContentType)) {
-		return bResult;
+	{
+		bool bResult = false;
+		if (FCloudPrefetch::TakeBinary(Path, ContentType, Named, OutData, bResult, OutContentType)) {
+			return bResult;
+		}
 	}
 
 	const FReflectionHttpResponse Response = FRemoteUtilities::ExecuteRequestBlocking(BuildBinaryRequest(Path, ContentType, Named));
@@ -546,13 +555,16 @@ static void ApplyMetadata(const TSharedPtr<FJsonObject>& MetadataResponse) {
 		 * the build, so it is the half that names these. */
 	GReflectionRuntime.WidgetTreeSources.Empty();
 
-	if (const TArray<TSharedPtr<FJsonValue>>* Sources = nullptr; MetadataResponse->TryGetArrayField(TEXT("widget_tree_sources"), Sources)) {
-		for (const TSharedPtr<FJsonValue>& Value : *Sources) {
-			if (!Value.IsValid()) continue;
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Sources = nullptr;
+		if (MetadataResponse->TryGetArrayField(TEXT("widget_tree_sources"), Sources)) {
+			for (const TSharedPtr<FJsonValue>& Value : *Sources) {
+				if (!Value.IsValid()) continue;
 
-			const FString Held = Value->AsString().TrimStartAndEnd();
+				const FString Held = Value->AsString().TrimStartAndEnd();
 
-			if (!Held.IsEmpty()) GReflectionRuntime.WidgetTreeSources.AddUnique(Held);
+				if (!Held.IsEmpty()) GReflectionRuntime.WidgetTreeSources.AddUnique(Held);
+			}
 		}
 	}
 
@@ -579,25 +591,31 @@ bool Cloud::EnsureMetadataBlocking() {
 	bool bAskedToLoad = false;
 
 	for (;;) {
-		if (const TSharedPtr<FJsonObject> Response = GetBlocking(MetadataURL); Response.IsValid()) {
-			ApplyMetadata(Response);
+		{
+			const TSharedPtr<FJsonObject> Response = GetBlocking(MetadataURL);
+			if (Response.IsValid()) {
+				ApplyMetadata(Response);
 
-			if (!GReflectionRuntime.Profile.ProjectName.IsEmpty()) {
-				return true;
+				if (!GReflectionRuntime.Profile.ProjectName.IsEmpty()) {
+					return true;
+				}
+			} else if (!Build.IsEmpty() && !bAskedToLoad) {
+				bAskedToLoad = true;
+				/* Mounting a whole build takes longer than a request is usually given, and Mirror stops
+				 * loading it when the asker hangs up, so this one waits as long as the load does */
+				const FReflectionHttpRequest Request = BuildRequest(BuildsURL + TEXT("/") + Build + TEXT("/start"), {}, {});
+				Request->SetVerb(TEXT("POST"));
+				Request->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
+				Request->SetContentAsString(TEXT("{}"));
+				/* Past the project's HttpTimeout too, which would cut it at 30 seconds */
+#if !UE4_21_BELOW
+				/* A request can't carry its own timeout before 4.22 */
+				Request->SetTimeout(900.0f);
+#endif
+				AcceptStructured(Request);
+				const FReflectionHttpResponse Started = FRemoteUtilities::ExecuteRequestBlocking(Request, 900.0f);
+				UE_LOG(LogReflection, Display, TEXT("Build %s wasn't loaded in Mirror, so it was asked to load it (%d)"), *Build, Started.IsValid() ? Started->GetResponseCode() : 0);
 			}
-		} else if (!Build.IsEmpty() && !bAskedToLoad) {
-			bAskedToLoad = true;
-			/* Mounting a whole build takes longer than a request is usually given, and Mirror stops
-			 * loading it when the asker hangs up, so this one waits as long as the load does */
-			const FReflectionHttpRequest Request = BuildRequest(BuildsURL + TEXT("/") + Build + TEXT("/start"), {}, {});
-			Request->SetVerb(TEXT("POST"));
-			Request->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
-			Request->SetContentAsString(TEXT("{}"));
-			/* Past the project's HttpTimeout too, which would cut it at 30 seconds */
-			Request->SetTimeout(900.0f);
-			AcceptStructured(Request);
-			const FReflectionHttpResponse Started = FRemoteUtilities::ExecuteRequestBlocking(Request, 900.0f);
-			UE_LOG(LogReflection, Display, TEXT("Build %s wasn't loaded in Mirror, so it was asked to load it (%d)"), *Build, Started.IsValid() ? Started->GetResponseCode() : 0);
 		}
 
 		/* The wait is the reader's to end, which is what the dialog's Cancel is for */
@@ -685,3 +703,23 @@ void Cloud::Update(TFunction<void(bool)> OnResponse) {
 		OnResponse(true);
 	});
 }
+
+/* Static data, kept out of the header so it builds as C++14 */
+FString Cloud::URL = TEXT("http://localhost:1500");
+FString Cloud::Build;
+FString Cloud::MetadataURL = TEXT("/api/metadata");
+FString Cloud::ExportURL = TEXT("/api/export");
+FString Cloud::SkinWeightsURL = TEXT("/api/export/skinweights");
+FString Cloud::LodModelURL = TEXT("/api/export/lodmodel");
+FString Cloud::MorphTargetsURL = TEXT("/api/export/morphtargets");
+FString Cloud::StaticMeshURL = TEXT("/api/export/staticmesh");
+FString Cloud::DnaURL = TEXT("/api/export/dna");
+FString Cloud::ReferenceSkeletonURL = TEXT("/api/export/refskeleton");
+FString Cloud::ExpressionsURL = TEXT("/api/export/expressions");
+FString Cloud::FontFaceURL = TEXT("/api/export/fontface");
+FString Cloud::DnaPosesURL = TEXT("/api/export/dnaposes");
+FString Cloud::DnaMorphsURL = TEXT("/api/export/dnamorphs");
+FString Cloud::CurveMappingURL = TEXT("/api/export/curvemapping");
+FString Cloud::ReconstructedMaterialURL = TEXT("/api/export/material/reconstructed");
+FString Cloud::FolderPathsURL = TEXT("/api/folder/paths");
+FString Cloud::BuildsURL = TEXT("/api/builds");

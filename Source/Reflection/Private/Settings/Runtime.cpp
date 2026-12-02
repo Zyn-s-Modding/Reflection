@@ -26,12 +26,25 @@ bool FRRuntime::IsUE5OrNewer() const {
 }
 
 void FRRuntime::Update() {
+#if UE4_21_BELOW
+	/* Read into a buffer before 4.21 */
+	TCHAR AppData[1024] = {0};
+	FPlatformMisc::GetEnvironmentVariable(TEXT("APPDATA"), AppData, ARRAY_COUNT(AppData));
+	FString AppDataPath = AppData;
+#else
 	FString AppDataPath = FPlatformMisc::GetEnvironmentVariable(TEXT("APPDATA"));
+#endif
 	AppDataPath = FPaths::Combine(AppDataPath, TEXT("FModel/AppSettings.json"));
 
-	if (FString FileContent; FFileHelper::LoadFileToString(FileContent, *AppDataPath)) {
-		if (TSharedPtr<FJsonObject> JsonObject; DeserializeJSONObject(FileContent, JsonObject)) {
-			ExportDirectory.Path = JsonObject->GetStringField(TEXT("PropertiesDirectory")).Replace(TEXT("\\"), TEXT("/"));
+	{
+		FString FileContent;
+		if (FFileHelper::LoadFileToString(FileContent, *AppDataPath)) {
+			{
+				TSharedPtr<FJsonObject> JsonObject;
+				if (DeserializeJSONObject(FileContent, JsonObject)) {
+					ExportDirectory.Path = JsonObject->GetStringField(TEXT("PropertiesDirectory")).Replace(TEXT("\\"), TEXT("/"));
+				}
+			}
 		}
 	}
 

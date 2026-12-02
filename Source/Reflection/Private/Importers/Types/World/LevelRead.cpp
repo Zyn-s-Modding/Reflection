@@ -9,7 +9,7 @@
 #if UE4_25_BELOW
 #include "AssetRegistryModule.h"
 #else
-#include "AssetRegistry/AssetRegistryModule.h"
+#include "Engine/Compatibility.h" /* the asset registry, from wherever this engine keeps it */
 #endif
 #include "Importers/Constructor/Asset.h"
 #include "Importers/Constructor/ImportIssues.h"
@@ -109,8 +109,11 @@ bool FLevelRead::Handles(const TArray<TSharedPtr<FJsonValue>>& Exports) {
 
 		if (!Export.IsValid()) continue;
 
-		if (FString Type; Export->TryGetStringField(TEXT("Type"), Type) && Type == TEXT("World")) {
-			return true;
+		{
+			FString Type;
+			if (Export->TryGetStringField(TEXT("Type"), Type) && Type == TEXT("World")) {
+				return true;
+			}
 		}
 	}
 
@@ -455,8 +458,11 @@ void FLevelRead::ReadHLODs(UWorld* World, const TArray<ALODActor*>& Actors, FRLe
 		if (Actor == nullptr || Actor->GetProxy() == nullptr) continue;
 
 		/* The one thing the cook keeps on both sides, so nothing here has to guess the pairing */
-		if (UObject** Standing = ByKey.Find(Actor->GetKey()); Standing != nullptr && *Standing != nullptr) {
-			Tie.Add(Actor, *Standing);
+		{
+			UObject** Standing = ByKey.Find(Actor->GetKey());
+			if (Standing != nullptr && *Standing != nullptr) {
+				Tie.Add(Actor, *Standing);
+			}
 		}
 	}
 
@@ -468,10 +474,13 @@ void FLevelRead::ReadHLODs(UWorld* World, const TArray<ALODActor*>& Actors, FRLe
 			bool bStands = true;
 
 			for (AActor* Under : Pair.Key->SubActors) {
-				if (const ALODActor* Below = Cast<ALODActor>(Under); Below != nullptr && !Tie.Contains(Below)) {
-					bStands = false;
+				{
+					const ALODActor* Below = Cast<ALODActor>(Under);
+					if (Below != nullptr && !Tie.Contains(Below)) {
+						bStands = false;
 
-					break;
+						break;
+					}
 				}
 			}
 
@@ -534,8 +543,11 @@ void FLevelRead::ReadHLODs(UWorld* World, const TArray<ALODActor*>& Actors, FRLe
 		Proxy->UpdateHLODDescs(World->PersistentLevel);
 #endif
 
-		if (UPackage* Written = Proxy->GetOutermost(); Written != nullptr && GetSettings()->AssetSettings.SaveAssets) {
-			SavePackage(Written);
+		{
+			UPackage* Written = Proxy->GetOutermost();
+			if (Written != nullptr && GetSettings()->AssetSettings.SaveAssets) {
+				SavePackage(Written);
+			}
 		}
 	}
 

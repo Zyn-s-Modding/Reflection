@@ -79,11 +79,14 @@ void FFallbackStructSerializer::Deserialize(UScriptStruct* Struct, void* StructV
 			if (!bHasHandledProperty) {
 				/* Called something else by the source (Resources/ReflectionFields.json) */
 				if (!JsonValue->HasField(ValueName)) {
-					if (const TSharedPtr<FJsonValue> Aliased = FImportIssues::AliasedValue(Struct, PropertyName, *JsonValue); Aliased.IsValid()) {
-						FJsonObject Renamed;
-						Renamed.SetField(ValueName, Aliased);
-						PropertySerializer->DeserializePropertyField(Property, Renamed, ValueName, StructValue, OptionalOuter);
-						continue;
+					{
+						const TSharedPtr<FJsonValue> Aliased = FImportIssues::AliasedValue(Struct, PropertyName, *JsonValue);
+						if (Aliased.IsValid()) {
+							FJsonObject Renamed;
+							Renamed.SetField(ValueName, Aliased);
+							PropertySerializer->DeserializePropertyField(Property, Renamed, ValueName, StructValue, OptionalOuter);
+							continue;
+						}
 					}
 				}
 				PropertySerializer->DeserializePropertyField(Property, *JsonValue, ValueName, StructValue, OptionalOuter);

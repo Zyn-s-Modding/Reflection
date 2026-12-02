@@ -19,27 +19,39 @@
 namespace NotificationBudget {
 	constexpr int32 MaxLive = 6;
 
+	/* Each of these is a function handing out one shared value rather than an inline variable,
+	 * which is a C++17 feature and the oldest engines build at C++14. */
+
 	/* Already on screen. Weak: the manager owns them, and the handle going stale is how one
 	 * expiring is noticed without anything having to tick. */
-	inline TArray<TWeakPtr<SNotificationItem>> Live;
+	inline TArray<TWeakPtr<SNotificationItem>>& Live() {
+		static TArray<TWeakPtr<SNotificationItem>> Value;
+		return Value;
+	}
 
 	/* Queued for the next tick and not built yet. Counted because during an import every
 	 * notification takes that route, so without this the cap only sees an empty screen. */
-	inline int32 Pending = 0;
+	inline int32& Pending() {
+		static int32 Value = 0;
+		return Value;
+	}
 
-	inline int32 Suppressed = 0;
+	inline int32& Suppressed() {
+		static int32 Value = 0;
+		return Value;
+	}
 
 	inline bool AtCap() {
-		Live.RemoveAll([](const TWeakPtr<SNotificationItem>& Item) {
+		Live().RemoveAll([](const TWeakPtr<SNotificationItem>& Item) {
 			return !Item.IsValid();
 		});
 
-		return Live.Num() + Pending >= MaxLive;
+		return Live().Num() + Pending() >= MaxLive;
 	}
 
 	inline void Track(const TSharedPtr<SNotificationItem>& Item) {
 		if (Item.IsValid()) {
-			Live.Add(Item);
+			Live().Add(Item);
 		}
 	}
 }
@@ -61,10 +73,10 @@ inline TSharedPtr<SNotificationItem> AddNotificationWhenSafe(const FNotification
 	if (IsRunningCommandlet()) return nullptr;
 
 	if (FBlockingRequestScope::IsActive() && GEditor != nullptr) {
-		NotificationBudget::Pending++;
+		NotificationBudget::Pending()++;
 
 		GEditor->GetTimerManager()->SetTimerForNextTick(FTimerDelegate::CreateLambda([Info, CompletionState] {
-			NotificationBudget::Pending--;
+			NotificationBudget::Pending()--;
 
 			if (const TSharedPtr<SNotificationItem> DeferredItem = FSlateNotificationManager::Get().AddNotification(Info)) {
 				DeferredItem->SetCompletionState(CompletionState);
@@ -90,7 +102,7 @@ inline TSharedPtr<SNotificationItem> AddNotificationWhenSafe(const FNotification
 /* Carries whatever the cap held back onto the next notification that gets through, so a flood
  * leaves a trace rather than silently going missing */
 inline void SetNotificationSubTextWithSuppressed(FNotificationInfo& Info, const FText& SubText) {
-	if (NotificationBudget::Suppressed == 0) {
+	if (NotificationBudget::Suppressed() == 0) {
 		SetNotificationSubText(Info, SubText);
 
 		return;
@@ -99,10 +111,10 @@ inline void SetNotificationSubTextWithSuppressed(FNotificationInfo& Info, const 
 	const FText Note = FText::Format(
 		NSLOCTEXT("Reflection", "NotificationsHidden", "{0} ({1} more hidden)"),
 		SubText,
-		FText::AsNumber(NotificationBudget::Suppressed)
+		FText::AsNumber(NotificationBudget::Suppressed())
 	);
 
-	NotificationBudget::Suppressed = 0;
+	NotificationBudget::Suppressed() = 0;
 
 	SetNotificationSubText(Info, Note);
 }
@@ -114,7 +126,7 @@ inline auto AppendNotification(const FText& Text, const FText& SubText, const fl
 {
 	/* Nobody is waiting on this one, so it is the kind the cap is allowed to drop */
 	if (NotificationBudget::AtCap()) {
-		NotificationBudget::Suppressed++;
+		NotificationBudget::Suppressed()++;
 
 		return;
 	}
@@ -137,7 +149,7 @@ inline auto AppendNotification(const FText& Text, const FText& SubText, float Ex
 {
 	/* Nobody is waiting on this one, so it is the kind the cap is allowed to drop */
 	if (NotificationBudget::AtCap()) {
-		NotificationBudget::Suppressed++;
+		NotificationBudget::Suppressed()++;
 
 		return;
 	}

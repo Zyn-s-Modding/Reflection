@@ -1,6 +1,7 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Audio/MetaSoundEditorGraph.h"
+#include "Engine/Compatibility.h" /* IsEmptyOf, for containers that predate IsEmpty */
 
 #if REFLECTION_METASOUND_EDITOR_GRAPH
 #include "Engine/Log.h"
@@ -165,7 +166,7 @@ int32 LayoutMetaSoundNodes(FMetasoundFrontendDocument& Document) {
 		IndexOf.Add(Node.GetID(), Drawn.Add(&Node));
 	}
 
-	if (!Drawn.ContainsByPredicate([](const FMetasoundFrontendNode* Node) { return Node->Style.Display.Locations.IsEmpty(); })) return 0;
+	if (!Drawn.ContainsByPredicate([](const FMetasoundFrontendNode* Node) { return IsEmptyOf(Node->Style.Display.Locations); })) return 0;
 
 	const int32 Count = Drawn.Num();
 	TArray<TArray<int32>> Feeds, FedBy;
@@ -204,7 +205,7 @@ int32 LayoutMetaSoundNodes(FMetasoundFrontendDocument& Document) {
 	/* What nothing feeds (an input, say) sits just before the first node it feeds, rather than
 	 * all the way over at the left with a wire across the whole graph */
 	for (const int32 Node : Ordered) {
-		if (!FedBy[Node].IsEmpty() || Feeds[Node].IsEmpty()) continue;
+		if (!FedBy[Node].IsEmpty() || IsEmptyOf(Feeds[Node])) continue;
 		int32 First = MAX_int32;
 		for (const int32 Fed : Feeds[Node]) First = FMath::Min(First, Column[Fed]);
 		Column[Node] = FMath::Max(0, First - 1);
@@ -254,7 +255,7 @@ int32 LayoutMetaSoundNodes(FMetasoundFrontendDocument& Document) {
 		TArray<int32>& Nodes = InColumn[Index];
 		bool bMoved = false;
 		for (const int32 Node : Nodes) {
-			if (!FedBy[Node].IsEmpty() || Feeds[Node].IsEmpty()) {
+			if (!FedBy[Node].IsEmpty() || IsEmptyOf(Feeds[Node])) {
 				Wanted[Node] = Middle(Node);
 				continue;
 			}
@@ -279,7 +280,7 @@ int32 LayoutMetaSoundNodes(FMetasoundFrontendDocument& Document) {
 	int32 Placed = 0;
 	for (int32 Node = 0; Node < Count; ++Node) {
 		TMap<FGuid, FVector2D>& Locations = Drawn[Node]->Style.Display.Locations;
-		if (!Locations.IsEmpty()) continue;
+		if (!IsEmptyOf(Locations)) continue;
 
 		/* Named after the node, so importing the same MetaSound again draws it the same way */
 		Locations.Add(FGuid::NewDeterministicGuid(Drawn[Node]->GetID().ToString() + TEXT("/Location")), FVector2D(Left[Column[Node]], Top[Node]));

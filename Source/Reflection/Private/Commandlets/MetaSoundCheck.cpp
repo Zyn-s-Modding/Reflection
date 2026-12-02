@@ -1,6 +1,7 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "CoreMinimal.h"
+#include "Engine/Compatibility.h" /* IsEmptyOf, for containers that predate IsEmpty */
 #include "Misc/Parse.h"
 
 #if REFLECTION_METASOUND_EDITOR_GRAPH
@@ -106,7 +107,7 @@ namespace {
 			}
 			const FString Kind = ClassTypeName((*Class)->Metadata.GetType());
 			Kinds.FindOrAdd(Kind)++;
-			if (!Node.Style.Display.Locations.IsEmpty()) Placed++;
+			if (!IsEmptyOf(Node.Style.Display.Locations)) Placed++;
 		}
 
 		TArray<FString> KindText;
@@ -306,9 +307,12 @@ bool RunMetaSoundCheck(const FString& Params, int32& OutResult) {
 	}
 
 	/* -dumpgraph=/Mount/Path/MetaSound: the wires and literals of that one, which may be one it uses */
-	if (FString Dumped; FParse::Value(*Params, TEXT("dumpgraph="), Dumped) && !Dumped.IsEmpty()) {
-		if (!Dumped.Contains(TEXT("."))) Dumped += TEXT(".") + FPackageName::GetShortName(Dumped);
-		DumpMetaSoundGraph(LoadObject<UObject>(nullptr, *Dumped));
+	{
+		FString Dumped;
+		if (FParse::Value(*Params, TEXT("dumpgraph="), Dumped) && !Dumped.IsEmpty()) {
+			if (!Dumped.Contains(TEXT("."))) Dumped += TEXT(".") + FPackageName::GetShortName(Dumped);
+			DumpMetaSoundGraph(LoadObject<UObject>(nullptr, *Dumped));
+		}
 	}
 
 	if (FParse::Param(*Params, TEXT("rawinitgraph"))) {

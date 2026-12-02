@@ -77,12 +77,18 @@ bool IMaterialInstanceConstantImporter::Import() {
 
 		/* Or the way an older one named it, which is a path rather than a reference */
 		if (!Named.IsValid() || !Named->HasField(TEXT("ObjectName"))) {
-			if (const FUObjectJsonValueExport Held = Override.GetObject(TEXT("OverrideMaterialRef")); Held.JsonObject.IsValid()) {
-				if (FString Path; Held.JsonObject->TryGetStringField(TEXT("AssetPathName"), Path) && !Path.IsEmpty() && Path != TEXT("None")) {
-					Named = MakeShared<FJsonObject>();
+			{
+				const FUObjectJsonValueExport Held = Override.GetObject(TEXT("OverrideMaterialRef"));
+				if (Held.JsonObject.IsValid()) {
+					{
+						FString Path;
+						if (Held.JsonObject->TryGetStringField(TEXT("AssetPathName"), Path) && !Path.IsEmpty() && Path != TEXT("None")) {
+							Named = MakeShared<FJsonObject>();
 
-					Named->SetStringField(TEXT("ObjectName"), FPaths::GetBaseFilename(Path));
-					Named->SetStringField(TEXT("ObjectPath"), Path);
+							Named->SetStringField(TEXT("ObjectName"), FPaths::GetBaseFilename(Path));
+							Named->SetStringField(TEXT("ObjectPath"), Path);
+						}
+					}
 				}
 			}
 		}
@@ -224,7 +230,12 @@ bool IMaterialInstanceConstantImporter::Import() {
 	 * goes through the update already holding them down */
 	FMaterialUpdateContext MaterialUpdateContext(FMaterialUpdateContext::EOptions::Default & ~FMaterialUpdateContext::EOptions::RecreateRenderStates);
 
+#if UE4_21_BELOW
+	/* The update context can't be handed in before 4.22; the instance makes its own */
+	MaterialInstanceConstant->UpdateStaticPermutation(NewStaticParameterSet);
+#else
 	MaterialInstanceConstant->UpdateStaticPermutation(NewStaticParameterSet, StandingUpdate.IsSet() ? &StandingUpdate.GetValue() : &MaterialUpdateContext);
+#endif
 	MaterialInstanceConstant->InitStaticPermutation();
 #endif
 

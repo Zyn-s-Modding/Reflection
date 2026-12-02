@@ -18,7 +18,7 @@
 #if UE4_25_BELOW
 #include "AssetRegistryModule.h"
 #else
-#include "AssetRegistry/AssetRegistryModule.h"
+#include "Engine/Compatibility.h" /* the asset registry, from wherever this engine keeps it */
 #endif
 
 /* Explicit instantiation of ITextureImporter for UObject */
@@ -83,19 +83,25 @@ bool FTextureImport::FromResponse(const TSharedPtr<FJsonObject>& Response, const
 	 * is a texture at all, since a texture is what was asked for. */
 	int32 Wanted = INDEX_NONE;
 
-	if (FString Leaf; Path.Split(TEXT("."), nullptr, &Leaf, ESearchCase::CaseSensitive, ESearchDir::FromEnd)) {
-		if (Leaf.IsNumeric()) {
-			if (const int32 At = FCString::Atoi(*Leaf); Exports.IsValidIndex(At)) {
-				Wanted = At;
-			}
-		} else {
-			for (int32 At = 0; At < Exports.Num() && Wanted == INDEX_NONE; ++At) {
-				const TSharedPtr<FJsonObject> One = Exports[At].IsValid() ? Exports[At]->AsObject() : nullptr;
+	{
+		FString Leaf;
+		if (Path.Split(TEXT("."), nullptr, &Leaf, ESearchCase::CaseSensitive, ESearchDir::FromEnd)) {
+			if (Leaf.IsNumeric()) {
+				{
+					const int32 At = FCString::Atoi(*Leaf);
+					if (Exports.IsValidIndex(At)) {
+						Wanted = At;
+					}
+				}
+			} else {
+				for (int32 At = 0; At < Exports.Num() && Wanted == INDEX_NONE; ++At) {
+					const TSharedPtr<FJsonObject> One = Exports[At].IsValid() ? Exports[At]->AsObject() : nullptr;
 
-				FString Named;
+					FString Named;
 
-				if (One.IsValid() && One->TryGetStringField(TEXT("Name"), Named) && Named == Leaf) {
-					Wanted = At;
+					if (One.IsValid() && One->TryGetStringField(TEXT("Name"), Named) && Named == Leaf) {
+						Wanted = At;
+					}
 				}
 			}
 		}
@@ -135,8 +141,11 @@ bool FTextureImport::FromExport(const TSharedPtr<FJsonObject>& Export, const FSt
 
 	/* A reference into a package holding several assets says which one it wants by index, and an
 	 * index is no name to give a texture. The export carries the name it was cooked under. */
-	if (FString Named; AssetName.IsNumeric() && Export->TryGetStringField(TEXT("Name"), Named)) {
-		AssetName = Named;
+	{
+		FString Named;
+		if (AssetName.IsNumeric() && Export->TryGetStringField(TEXT("Name"), Named)) {
+			AssetName = Named;
+		}
 	}
 
 	/* And it lands beside whatever else that package held, unless they are being split apart */

@@ -5,14 +5,14 @@
 #include "CoreMinimal.h"
 
 struct GitHub {
-	static inline FString URL = "https://github.com/JsonAsAsset/Reflection";
+	static FString URL;
     
 	struct README {
-		static inline FString Link = URL + "?tab=readme-ov-file#asset-types";
-		static inline FString Cloud = URL + "#cloud";
+		static FString Link;
+		static FString Cloud;
 	};
 };
 
 struct Donation {
-	static inline FString KO_FI = "https://ko-fi.com/tectory";
+	static FString KO_FI;
 };

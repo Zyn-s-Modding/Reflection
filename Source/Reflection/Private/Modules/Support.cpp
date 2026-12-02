@@ -33,8 +33,11 @@ void FReflectionSupport::Register() {
 	if (Handle.IsValid()) return;
 
 	/* Switched off, so there is no clock to turn */
-	if (const UReflectionSettings* Settings = GetSettings(); Settings != nullptr && !Settings->ShowSupportPrompt) {
-		return;
+	{
+		const UReflectionSettings* Settings = GetSettings();
+		if (Settings != nullptr && !Settings->ShowSupportPrompt) {
+			return;
+		}
 	}
 
 	const FTickerDelegate Delegate = FTickerDelegate::CreateStatic(&FReflectionSupport::Tick);
@@ -60,10 +63,13 @@ void FReflectionSupport::Unregister() {
 
 bool FReflectionSupport::Tick(float DeltaTime) {
 	/* Switched off while the editor was open, so the clock stops now rather than at the next start */
-	if (const UReflectionSettings* Settings = GetSettings(); Settings != nullptr && !Settings->ShowSupportPrompt) {
-		Handle.Reset();
+	{
+		const UReflectionSettings* Settings = GetSettings();
+		if (Settings != nullptr && !Settings->ShowSupportPrompt) {
+			Handle.Reset();
 
-		return false;
+			return false;
+		}
 	}
 
 	/* The turn after an ask says nothing, which is what keeps it from being a nag */
@@ -92,9 +98,9 @@ bool FReflectionSupport::IsQuiet() {
 	/* [4.26] 	Under the 4.26.2 engine, we don't have access to IsEmpty on a TArray.
 	 *			Getting Max == 0 *should* return the same functionality. */
 	#if !UE4_26
-	if (NotificationBudget::AtCap() || NotificationBudget::Live.Num() > 0) return false;
+	if (NotificationBudget::AtCap() || NotificationBudget::Live().Num() > 0) return false;
 	#else
-	if (NotificationBudget::AtCap() || NotificationBudget::Live.Max() != 0) return false;
+	if (NotificationBudget::AtCap() || NotificationBudget::Live().Max() != 0) return false;
 	#endif
 
 	/* Nobody in front of the editor to read it */

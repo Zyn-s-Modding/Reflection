@@ -274,8 +274,11 @@ UEdGraph* FBlueprintGraphs::MakeLayer(UBlueprint* Blueprint, const FString& Name
 	/* Laid out again once, since each of them grows a pin for everything it carries */
 #if !UE4_22_BELOW
 	for (UEdGraphNode* Node : Graph->Nodes) {
-		if (UAnimGraphNode_LinkedInputPose* Takes_Pose = Cast<UAnimGraphNode_LinkedInputPose>(Node); Takes_Pose != nullptr && Takes_Pose->Inputs.Num() > 0) {
-			Takes_Pose->ReconstructNode();
+		{
+			UAnimGraphNode_LinkedInputPose* Takes_Pose = Cast<UAnimGraphNode_LinkedInputPose>(Node);
+			if (Takes_Pose != nullptr && Takes_Pose->Inputs.Num() > 0) {
+				Takes_Pose->ReconstructNode();
+			}
 		}
 	}
 #endif
@@ -293,11 +296,14 @@ UEdGraph* FBlueprintGraphs::Make(UBlueprint* Blueprint, const FString& Name, con
 	FString Making = Name;
 
 	if (!Function.Has(TEXT("SuperStruct")) && Blueprint->ParentClass != nullptr) {
-		if (const UFunction* Taken = Blueprint->ParentClass->FindFunctionByName(*Name); Taken != nullptr && !Taken->HasAnyFunctionFlags(FUNC_BlueprintEvent)) {
-			Making = Name + FBlueprintGraphs::ClashSuffix;
+		{
+			const UFunction* Taken = Blueprint->ParentClass->FindFunctionByName(*Name);
+			if (Taken != nullptr && !Taken->HasAnyFunctionFlags(FUNC_BlueprintEvent)) {
+				Making = Name + FBlueprintGraphs::ClashSuffix;
 
-			UE_LOG(LogTemp, Warning, TEXT("\"%s\" is a name %s already uses for a function of its own, so the blueprint's is made as \"%s\""),
-				*Name, *Taken->GetOwnerClass()->GetName(), *Making);
+				UE_LOG(LogTemp, Warning, TEXT("\"%s\" is a name %s already uses for a function of its own, so the blueprint's is made as \"%s\""),
+					*Name, *Taken->GetOwnerClass()->GetName(), *Making);
+			}
 		}
 	}
 

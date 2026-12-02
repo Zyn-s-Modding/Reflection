@@ -131,3 +131,12 @@ bool ImportTypes::Allowed(const FString& ImporterType) {
 
 	return true;
 }
+
+/* Static data, kept out of the header so it builds as C++14 */
+TArray<FString> ImportTypes::Cloud::Blacklisted = { };
+TArray<FString> ImportTypes::Experimental = {
+	"AnimBlueprintGeneratedClass",
+	"World",
+	"BlueprintGeneratedClass",
+	"WidgetBlueprintGeneratedClass"
+};

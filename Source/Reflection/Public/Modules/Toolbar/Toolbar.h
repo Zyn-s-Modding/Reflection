@@ -51,6 +51,10 @@ public:
 
 	/* Fills the right click submenu with the tools that read a part of whatever is selected */
 	static void BuildToolsSubMenu(class UToolMenu* Menu);
+#else
+	/* The same entries through the Content Browser's menu extenders, which is all it has before 4.26 */
+	static void RegisterUE4ContextMenus();
+	static void UnregisterUE4ContextMenus();
 #endif
 
 #if ENGINE_UE4

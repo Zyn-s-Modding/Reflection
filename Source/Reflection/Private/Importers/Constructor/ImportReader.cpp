@@ -1,6 +1,7 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Constructor/ImportReader.h"
+#include "Engine/Compatibility.h" /* LeftInline and friends */
 
 #include "Misc/ScopeExit.h"
 #include "UObject/MetaData.h"
@@ -332,7 +333,10 @@ bool IImportReader::ReadExportsAndImport(const TArray<TSharedPtr<FJsonValue>>& E
 			&& (*Destination)->TryGetStringField(TEXT("ObjectPath"), Target) && !Target.IsEmpty() && Followed < 4) {
 			/* "/Mount/Path/Asset.113": the number is the export index, not part of the package */
 			FString Package = Target;
-			if (int32 Dot; Package.FindLastChar(TEXT('.'), Dot) && Package.Mid(Dot + 1).IsNumeric()) Package.LeftInline(Dot);
+			{
+				int32 Dot;
+				if (Package.FindLastChar(TEXT('.'), Dot) && Package.Mid(Dot + 1).IsNumeric()) LeftInline(Package, Dot);
+			}
 			const TSharedPtr<FJsonObject> Response = Cloud::Export::GetRawBlocking(Package);
 			const TArray<TSharedPtr<FJsonValue>>* Moved = nullptr;
 			if (Response.IsValid() && Response->TryGetArrayField(TEXT("exports"), Moved) && Moved->Num() > 0) {
@@ -530,20 +534,23 @@ IImporter* IImportReader::ReadExportAndImport(FUObjectExportContainer* Container
 		if (LocalPackage == nullptr) {
 			FString ExportDirectoryCache = GReflectionRuntime.ExportDirectory.Path;
 		
-			if (FString DirectoryPathFix; File.Split(TEXT("Output/Exports/"), &DirectoryPathFix, nullptr, ESearchCase::IgnoreCase, ESearchDir::FromEnd)) {
-				DirectoryPathFix = DirectoryPathFix + TEXT("Output/Exports");
+			{
+				FString DirectoryPathFix;
+				if (File.Split(TEXT("Output/Exports/"), &DirectoryPathFix, nullptr, ESearchCase::IgnoreCase, ESearchDir::FromEnd)) {
+					DirectoryPathFix = DirectoryPathFix + TEXT("Output/Exports");
 
-				GReflectionRuntime.ExportDirectory.Path = DirectoryPathFix;
-				SavePluginSettings(PluginSettings);
-
-				/* Retry creating the asset package */
-				LocalPackage = FAssetUtilities::CreateAssetPackage(Name, File, FailureReason);
-
-				/* Undo the change if unsuccessful */
-				if (LocalPackage == nullptr) {
-					GReflectionRuntime.ExportDirectory.Path = ExportDirectoryCache;
-
+					GReflectionRuntime.ExportDirectory.Path = DirectoryPathFix;
 					SavePluginSettings(PluginSettings);
+
+					/* Retry creating the asset package */
+					LocalPackage = FAssetUtilities::CreateAssetPackage(Name, File, FailureReason);
+
+					/* Undo the change if unsuccessful */
+					if (LocalPackage == nullptr) {
+						GReflectionRuntime.ExportDirectory.Path = ExportDirectoryCache;
+
+						SavePluginSettings(PluginSettings);
+					}
 				}
 			}
 		}

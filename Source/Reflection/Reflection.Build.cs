@@ -174,14 +174,23 @@ public class Reflection : ModuleRules {
 #if UE_5_1_OR_LATER
 	    CppStandard = CppStandardVersion.Cpp20;
 #else
-		/* Unreal Engine 4, and 5.0 */
-		CppStandard = CppStandardVersion.Cpp17;
+		/* Unreal Engine 4, and 5.0.
+		 *
+		 * 4.20's rules have no CppStandard, and that old an engine has no UE_4_X_OR_LATER
+		 * symbols to fence it off with, so it is set by name. Where it is missing the module
+		 * builds at the engine's own standard (C++14 on 4.20); the sources keep to that there
+		 * through the shims in Engine/Compatibility.h. */
+		var bSetCppStandard = SetEnumMemberByName("CppStandard", "Cpp17");
 
 #if !UE_4_26_OR_LATER
 		/* The engine's shared PCH is built at the engine default standard on these versions, and
 		 * MSVC refuses to consume a PCH compiled under a different /std. The sources are already
-		 * include-what-you-use, so dropping the PCH entirely costs build time and nothing else. */
-		PCHUsage = PCHUsageMode.NoPCHs;
+		 * include-what-you-use, so dropping the PCH entirely costs build time and nothing else.
+		 * Where the standard was left alone the shared PCH still matches, and is kept: 4.20 has
+		 * no NoPCHs, and without a PCH of its own checks every file starts with the same header. */
+		if (bSetCppStandard) {
+			PCHUsage = (PCHUsageMode)Enum.Parse(typeof(PCHUsageMode), "NoPCHs");
+		}
 #endif
 #endif
 
@@ -376,4 +385,22 @@ public class Reflection : ModuleRules {
 			});
 		}
 	}
+
+	/* Sets an enum valued field or property of these rules by name, where the engine has it, and
+	 * says whether it could. Lets one build file reach rules that only exist on some versions. */
+	private bool SetEnumMemberByName(string MemberName, string ValueName) {
+		var Flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+		var Field = GetType().GetField(MemberName, Flags);
+		var Property = Field == null ? GetType().GetProperty(MemberName, Flags) : null;
+		var MemberType = Field != null ? Field.FieldType : Property != null ? Property.PropertyType : null;
+		if (MemberType == null) return false;
+
+		var EnumType = Nullable.GetUnderlyingType(MemberType) ?? MemberType;
+		if (!EnumType.IsEnum || !Enum.IsDefined(EnumType, ValueName)) return false;
+
+		var Value = Enum.Parse(EnumType, ValueName);
+		if (Field != null) Field.SetValue(this, Value); else Property.SetValue(this, Value, null);
+		return true;
+	}
+
 }
