@@ -356,9 +356,15 @@ bool IAnimSequenceImporter::Import() {
 	const TArray<FAnimSyncMarker> AuthoredMarkers = AnimSequence->AuthoredSyncMarkers;
 	const TArray<FAnimNotifyEvent> AuthoredNotifies = AnimSequence->Notifies;
 
+	/* Off the sequence while it builds, too: building checks every notify against the rows laid
+	 * out for them, which come later, and complains of each one on a row not made yet */
+	AnimSequence->Notifies.Reset();
+
 	const int32 WrittenTracks = BuildTracks(AnimSequence, Skeleton, Payload);
 
 	if (WrittenTracks == 0) {
+		AnimSequence->Notifies = AuthoredNotifies;
+
 		FImportIssues::Report(
 			EImportIssue::Failed,
 			TEXT("None of the animation's bones are on this skeleton"),

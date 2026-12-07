@@ -2192,7 +2192,21 @@ void IAnimationBlueprintImporter::CreateGraph(const TSharedPtr<FJsonObject>& Ani
 			const TSharedPtr<FJsonObject> StateMachineObject = BakedStateMachines[ExportJsonObject->GetIntegerField(TEXT("StateMachineIndexInClass"))]->AsObject();
 					
 			FString MachineName = StateMachineObject->GetStringField(TEXT("MachineName"));
-			EditorStateMachineGraph->Rename(*MachineName);
+
+			/* A graph already there under that name, which a sequence reflected onto again still has
+			 * from the last time. Renaming on top of it is fatal, so the old one is moved out of the
+			 * way and off the graph it hung from first. */
+			if (UObject* Existing = StaticFindObjectFast(nullptr, StateMachine, FName(*MachineName))) {
+				if (Existing != EditorStateMachineGraph) {
+					if (UEdGraph* ExistingGraph = Cast<UEdGraph>(Existing)) {
+						if (UEdGraph* Parent = StateMachine->GetGraph()) Parent->SubGraphs.Remove(ExistingGraph);
+					}
+
+					Existing->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional | REN_ForceNoResetLoaders);
+				}
+			}
+
+			EditorStateMachineGraph->Rename(*MachineName, nullptr, REN_DontCreateRedirectors | REN_ForceNoResetLoaders);
 
 			const UEdGraphSchema* Schema = EditorStateMachineGraph->GetSchema();
 			Schema->CreateDefaultNodesForGraph(*EditorStateMachineGraph);

@@ -180,28 +180,27 @@ inline bool ReadAnimationCurves(USerializerContainer* Container, UAnimSequenceBa
 			FRichCurveKey RichKey = ObjectToRichCurveKey(Key);
 
 			RichKeys.Add(RichKey);
-
-			/* Unreal Engine 5 and Unreal Engine 4
-			 * have different ways of adding curves
-			 *
-			 * Unreal Engine 4: Simply adding curves to RawCurveData
-			 * Unreal Engine 5: Using a AnimDataController to handle adding curves */
-#if ENGINE_UE4
-			FRawCurveTracks& Tracks = AnimSequenceBase->RawCurveData;
-#endif
-#if ENGINE_UE4
-			Tracks.AddFloatCurveKey(NewTrackName, CurveTypeFlags, RichKey.Time, RichKey.Value);
-
-			for (FFloatCurve& Track : Tracks.FloatCurves) {
-				if (Track.Name == NewTrackName) {
-					const int32 LastIndex = Track.FloatCurve.Keys.Num() - 1;
-					Track.FloatCurve.Keys[LastIndex].ArriveTangent = RichKey.ArriveTangent;
-					Track.FloatCurve.Keys[LastIndex].LeaveTangent = RichKey.LeaveTangent;
-					Track.FloatCurve.Keys[LastIndex].InterpMode = RichKey.InterpMode;
-				}
-			}
-#endif
 		}
+
+		/* The whole array in one go on 4 as well. Adding a key at a time goes through UpdateOrAddKey,
+		 * which slots it in by time and folds it into whatever key already sits there: the last
+		 * index is then not the key just added, and a key the sequence already had stays behind. */
+#if ENGINE_UE4
+		{
+			FRawCurveTracks& Tracks = AnimSequenceBase->RawCurveData;
+			FFloatCurve* Track = static_cast<FFloatCurve*>(Tracks.GetCurveData(NewTrackName.UID, ERawCurveTrackTypes::RCT_Float));
+
+			if (Track == nullptr) {
+				Tracks.AddCurveData(NewTrackName, CurveTypeFlags, ERawCurveTrackTypes::RCT_Float);
+				Track = static_cast<FFloatCurve*>(Tracks.GetCurveData(NewTrackName.UID, ERawCurveTrackTypes::RCT_Float));
+			}
+
+			if (Track != nullptr) {
+				Track->SetCurveTypeFlags(CurveTypeFlags);
+				Track->FloatCurve.Keys = RichKeys;
+			}
+		}
+#endif
 
 		/* The whole array in one go. SetCurveKey carries nothing but the time and the value, so a
 		 * key at a time leaves every one of them linear with no tangents. */

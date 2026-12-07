@@ -8,6 +8,7 @@
 #include "Modules/Cloud/Cloud.h"
 
 #include "Engine/StaticMesh.h"
+#include "StaticMeshResources.h"
 #include "MeshDescription.h"
 /* Split out into StaticMeshDescription in 4.24; before that the attributes are named by hand */
 #if !UE4_23_BELOW
@@ -327,7 +328,42 @@ bool IStaticMeshImporter::Import() {
 	}
 #endif
 
-	return OnAssetCreation(StaticMesh);
+	/* Finished here rather than by the creation, so the lightmap values can be put back after the
+	 * build. The change before it checks the lightmap channel against the render data from before
+	 * the build, and older engines clamp it to the first channel there: the game's lightmaps read the
+	 * second one, and the density worked out from the wrong channel came out with it. */
+	if (!OnAssetCreation(StaticMesh, true)) return false;
+
+	StaticMesh->PostEditChange();
+
+	{
+		const FStaticMeshRenderData* Built = GetStaticMeshRenderData(StaticMesh);
+		const int32 Channels = Built != nullptr && Built->LODResources.Num() > 0
+			? static_cast<int32>(Built->LODResources[0].GetNumTexCoords())
+			: 0;
+
+		int32 CookedIndex = INDEX_NONE;
+		if (GetAssetData()->TryGetNumberField(TEXT("LightMapCoordinateIndex"), CookedIndex) && CookedIndex >= 0 && CookedIndex < Channels) {
+#if UE4_27_AND_UE5
+			StaticMesh->SetLightMapCoordinateIndex(CookedIndex);
+#else
+			StaticMesh->LightMapCoordinateIndex = CookedIndex;
+#endif
+		}
+
+		double CookedDensity = 0.0;
+		if (GetAssetData()->TryGetNumberField(TEXT("LightmapUVDensity"), CookedDensity) && CookedDensity > 0.0) {
+#if UE4_27_AND_UE5
+			StaticMesh->SetLightmapUVDensity(static_cast<float>(CookedDensity));
+#else
+			StaticMesh->LightmapUVDensity = static_cast<float>(CookedDensity);
+#endif
+		}
+	}
+
+	Save();
+
+	return true;
 }
 
 void IStaticMeshImporter::BuildMaterialSlots(UStaticMesh* StaticMesh, const TArray<TSharedPtr<FJsonValue>>& Slots) {

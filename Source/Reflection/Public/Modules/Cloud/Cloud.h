@@ -71,6 +71,7 @@ public:
 	static FString DnaMorphsURL;
 	static FString CurveMappingURL;
 	static FString ReconstructedMaterialURL;
+	static FString ReconstructedMaterialFunctionURL;
 
 	class REFLECTION_API Export {
 	public:
@@ -118,6 +119,8 @@ public:
 		static TSharedPtr<FJsonObject> GetCurveExpressionsBlocking(const FString& Path);
 
 		static TSharedPtr<FJsonObject> GetReconstructedMaterialBlocking(const FString& Path);
+		/* A game function the cook stripped, reversed from the materials that call it */
+		static TSharedPtr<FJsonObject> GetReconstructedMaterialFunctionBlocking(const FString& Path);
 
 		/* The typeface a font face carries. Everything else about one is a property; this is the
 		 * font itself, and nothing else brings it over. */

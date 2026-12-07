@@ -239,7 +239,50 @@ bool IMaterialInstanceConstantImporter::Import() {
 	MaterialInstanceConstant->InitStaticPermutation();
 #endif
 
-	return OnAssetCreation(MaterialInstanceConstant);
+	/* Finished here so the cooked texture streaming data can go back on after the change, which
+	 * empties it as stale: it was built against these very textures, and the game streams them by it */
+	if (!OnAssetCreation(MaterialInstanceConstant, true)) return false;
+
+	MaterialInstanceConstant->PostEditChange();
+
+	{
+		const TArray<TSharedPtr<FJsonValue>>* StreamingData = nullptr;
+
+		if (GetAssetData()->TryGetArrayField(TEXT("TextureStreamingData"), StreamingData) && StreamingData->Num() > 0) {
+			const TSharedPtr<FJsonObject> Streaming = MakeShared<FJsonObject>();
+			Streaming->SetArrayField(TEXT("TextureStreamingData"), *StreamingData);
+
+			GetObjectSerializer()->DeserializeObjectProperties(Streaming, MaterialInstanceConstant);
+
+#if ENGINE_UE4 && WITH_EDITORONLY_DATA
+			/* The reference is editor-only and so left out of a cook, which keeps the name alone.
+			 * The texture the name stands for is one the instance uses, so it is found there. */
+			TArray<UTexture*> UsedTextures;
+			MaterialInstanceConstant->GetUsedTextures(UsedTextures, EMaterialQualityLevel::Num, true, ERHIFeatureLevel::Num, true);
+
+			TArray<FMaterialTextureInfo> Infos = MaterialInstanceConstant->GetTextureStreamingData();
+			bool bResolved = false;
+
+			for (FMaterialTextureInfo& Info : Infos) {
+				if (Info.TextureReference.IsValid() || Info.TextureName.IsNone()) continue;
+
+				for (UTexture* Texture : UsedTextures) {
+					if (Texture != nullptr && Texture->GetFName() == Info.TextureName) {
+						Info.TextureReference = FSoftObjectPath(Texture);
+						bResolved = true;
+						break;
+					}
+				}
+			}
+
+			if (bResolved) MaterialInstanceConstant->SetTextureStreamingData(Infos);
+#endif
+		}
+	}
+
+	Save();
+
+	return true;
 }
 
 void IMaterialInstanceConstantImporter::ReadStaticParameters(const FUObjectJsonValueExport& StaticParameters, TArray<FUObjectJsonValueExport>& StaticSwitchParameters, TArray<FUObjectJsonValueExport>& StaticComponentMaskParameters) {

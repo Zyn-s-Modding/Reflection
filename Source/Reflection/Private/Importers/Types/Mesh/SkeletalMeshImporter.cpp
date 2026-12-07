@@ -315,6 +315,7 @@ int32 ISkeletalMeshImporter::BuildMorphTargets(USkeletalMesh* SkeletalMesh, cons
 #endif
 
 	for (int32 LodIndex = 0; LodIndex < ImportedModel->LODModels.Num(); ++LodIndex) {
+#if !UE4_23_BELOW
 		/* 5.4 renamed the question. Before it, the same thing is asked of the imported data. */
 #if UE5_4_API
 		if (!SkeletalMesh->HasMeshDescription(LodIndex)) continue;
@@ -326,6 +327,7 @@ int32 ISkeletalMeshImporter::BuildMorphTargets(USkeletalMesh* SkeletalMesh, cons
 		LoadMeshLodImportedData(SkeletalMesh, LodIndex, ImportData);
 
 		if (ImportData.Points.Num() == 0) continue;
+#endif
 
 #if UE4_23_BELOW
 		/* Every vertex the builder made out of a given cooked one.
@@ -333,14 +335,23 @@ int32 ISkeletalMeshImporter::BuildMorphTargets(USkeletalMesh* SkeletalMesh, cons
 		 * A cooked vertex standing on a seam is several vertices in the built model, one per
 		 * corner it was split into, and the morph moves all of them. The map the builder left
 		 * behind says which cooked vertex each of its own came from, so it is read backwards. */
+		/* Nothing here reads the imported data: before 4.22 the engine keeps none, so the map is
+		 * all that ties the built model to the cooked one. A model built with no map at all was
+		 * laid down one vertex per cooked vertex, so there each vertex is its own point. */
 		const FSkeletalMeshLODModel& LodModel = ImportedModel->LODModels[LodIndex];
 
 		TMultiMap<int32, int32> PointVertices;
 
-		for (int32 Vertex = 0; Vertex < LodModel.MeshToImportVertexMap.Num(); ++Vertex) {
-			const int32 Point = LodModel.MeshToImportVertexMap[Vertex];
+		if (LodModel.MeshToImportVertexMap.Num() > 0) {
+			for (int32 Vertex = 0; Vertex < LodModel.MeshToImportVertexMap.Num(); ++Vertex) {
+				const int32 Point = LodModel.MeshToImportVertexMap[Vertex];
 
-			if (Point >= 0) PointVertices.Add(Point, Vertex);
+				if (Point >= 0) PointVertices.Add(Point, Vertex);
+			}
+		} else {
+			for (uint32 Vertex = 0; Vertex < LodModel.NumVertices; ++Vertex) {
+				PointVertices.Add(static_cast<int32>(Vertex), static_cast<int32>(Vertex));
+			}
 		}
 
 		if (PointVertices.Num() == 0) continue;
@@ -386,7 +397,7 @@ int32 ISkeletalMeshImporter::BuildMorphTargets(USkeletalMesh* SkeletalMesh, cons
 				for (int32 Delta = 0; Delta < SourceIndices->Num(); ++Delta) {
 					const int32 Point = static_cast<int32>((*SourceIndices)[Delta]->AsNumber());
 
-					if (!ImportData.Points.IsValidIndex(Point)) continue;
+					if (!PointVertices.Contains(Point)) continue;
 					if (ModifiedPoints.Contains(static_cast<uint32>(Point))) continue;
 
 					ModifiedPoints.Add(static_cast<uint32>(Point));

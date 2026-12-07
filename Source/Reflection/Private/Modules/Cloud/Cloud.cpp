@@ -276,6 +276,16 @@ TSharedPtr<FJsonObject> Cloud::Export::GetReconstructedMaterialBlocking(const FS
 	return Response;
 }
 
+TSharedPtr<FJsonObject> Cloud::Export::GetReconstructedMaterialFunctionBlocking(const FString& Path) {
+	const TSharedPtr<FJsonObject> Response = Cloud::GetBlocking(ReconstructedMaterialFunctionURL, { { TEXT("path"), Path } }, {});
+
+	if (!Response.IsValid() || !Response->HasField(TEXT("exports"))) {
+		return nullptr;
+	}
+
+	return Response;
+}
+
 TSharedPtr<FJsonObject> Cloud::Export::GetCurveMappingBlocking() {
 	const TSharedPtr<FJsonObject> Response = Cloud::GetBlocking(CurveMappingURL, {}, {});
 
@@ -721,5 +731,6 @@ FString Cloud::DnaPosesURL = TEXT("/api/export/dnaposes");
 FString Cloud::DnaMorphsURL = TEXT("/api/export/dnamorphs");
 FString Cloud::CurveMappingURL = TEXT("/api/export/curvemapping");
 FString Cloud::ReconstructedMaterialURL = TEXT("/api/export/material/reconstructed");
+FString Cloud::ReconstructedMaterialFunctionURL = TEXT("/api/export/materialfunction/reconstructed");
 FString Cloud::FolderPathsURL = TEXT("/api/folder/paths");
 FString Cloud::BuildsURL = TEXT("/api/builds");

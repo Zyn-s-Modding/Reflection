@@ -1421,6 +1421,26 @@ UEdGraphPin* FBytecodeGraph::PointAtDelegate(UK2Node_BaseMCDelegate* Node, const
 				}
 			}
 
+			/* An engine from before properties stopped being objects writes the property out whole,
+			 * and the class holding it is its outer: Outer = BlueprintGeneratedClass'BP_Crowbar_C' */
+			if (Owner == nullptr && Points.Has(TEXT("Outer"))) {
+				const FUObjectJsonValueExport Outer = Points.GetObject(TEXT("Outer"));
+				FString Spelled = Outer.GetString(TEXT("ObjectName"));
+
+				if (Spelled.Split(TEXT("'"), nullptr, &Spelled)) {
+					Spelled.RemoveFromEnd(TEXT("'"));
+					Spelled.Split(TEXT("."), nullptr, &Spelled, ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+
+					Owner = const_cast<UClass*>(FindClassByType(Spelled));
+
+					if (Owner == nullptr) {
+						BringInClass(Outer);
+
+						Owner = const_cast<UClass*>(FindClassByType(Spelled));
+					}
+				}
+			}
+
 			if (Owner != nullptr) Node->DelegateReference.SetExternalMember(DispatcherOn(Owner, Called), Owner);
 			else Node->DelegateReference.SetSelfMember(FName(*Called));
 		}
@@ -4193,6 +4213,21 @@ bool FBytecodeGraph::FillStruct(const FUObjectJsonValueExport& Statement, const 
 	/* Or said as one reference, the way an older build says it */
 	if (Owner.IsEmpty()) {
 		ReadPropertyReference(Held, Owner, Named);
+	}
+
+	/* Or as the property written out whole, the way an engine from before properties stopped being
+	 * objects writes it: the struct is its outer, Outer = UserDefinedStruct'ButtonSelector' */
+	if (Owner.IsEmpty() && Held.Has(TEXT("Outer"))) {
+		FString Spelled = Held.GetObject(TEXT("Outer")).GetString(TEXT("ObjectName"));
+
+		if (Spelled.Split(TEXT("'"), nullptr, &Spelled)) {
+			Spelled.RemoveFromEnd(TEXT("'"));
+			Spelled.Split(TEXT("."), nullptr, &Spelled, ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+
+			Owner = Spelled;
+		}
+
+		if (Named.IsEmpty() && Held.Has(TEXT("Name"))) Named = Held.GetString(TEXT("Name"));
 	}
 
 	UScriptStruct* Kind = FindStructByType(Member.IsEmpty() ? Owner : Member);

@@ -3,6 +3,7 @@
 #pragma once
 
 
+#include "Misc/FeedbackContext.h"
 #include "Engine/Compatibility.h"
 #include "Importers/Constructor/Asset.h"
 #include "Framework/Application/SlateApplication.h"
@@ -174,7 +175,23 @@ inline bool SavePackage(UPackage* Package) {
 
 	return UPackage::SavePackage(Package, nullptr, *PackageFileName, SaveArgs);
 #else
-	return UPackage::SavePackage(Package, nullptr, RF_Standalone, *PackageFileName);
+	/* Told to the log rather than GError, which brings the editor down over a file that something
+	 * else had open for a moment. Once more after letting go of the loader still holding the old
+	 * file, which is what keeps it from being replaced more often than not. */
+	if (UPackage::SavePackage(Package, nullptr, RF_Standalone, *PackageFileName, GWarn, nullptr, false, true, SAVE_NoError)) {
+		return true;
+	}
+
+	ResetLoaders(Package);
+	FPlatformProcess::Sleep(0.5f);
+
+	const bool bSaved = UPackage::SavePackage(Package, nullptr, RF_Standalone, *PackageFileName, GWarn, nullptr, false, true, SAVE_NoError);
+
+	if (!bSaved) {
+		UE_LOG(LogTemp, Error, TEXT("\"%s\" could not be saved to %s; save it from the editor"), *PackageName, *PackageFileName);
+	}
+
+	return bSaved;
 #endif
 }
 

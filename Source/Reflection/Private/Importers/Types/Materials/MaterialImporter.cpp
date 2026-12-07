@@ -45,6 +45,30 @@ static bool HasExpressionList(const TSharedPtr<FJsonObject>& Properties) {
 	return Expressions != nullptr && Expressions->Num() > 0;
 }
 
+/* An input that names the node feeding it and points at nothing.
+ *
+ * A 4.x cook can keep every expression, so the list has no holes in it, and still cut the inputs
+ * loose: each one keeps the name of what fed it and drops the reference. Built from that as it
+ * stands, every node is there and nothing reaches the material, which draws flat grey. */
+static bool HasUnreferencedInputs(const TSharedPtr<FJsonObject>& Properties) {
+	if (!Properties.IsValid()) return false;
+
+	for (const TPair<FString, TSharedPtr<FJsonValue>>& Each : Properties->Values) {
+		const TSharedPtr<FJsonObject> Input = Each.Value.IsValid() && Each.Value->Type == EJson::Object ? Each.Value->AsObject() : nullptr;
+
+		if (!Input.IsValid() || !Input->HasField(TEXT("Expression"))) continue;
+
+		const TSharedPtr<FJsonValue> Expression = Input->TryGetField(TEXT("Expression"));
+		FString Named;
+
+		if ((!Expression.IsValid() || Expression->IsNull()) && Input->TryGetStringField(TEXT("ExpressionName"), Named) && !Named.IsEmpty() && Named != TEXT("None")) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 #if ENGINE_UE5
 class UMaterialAccessor final : public UMaterial {
 public:
@@ -120,7 +144,7 @@ bool IMaterialImporter::Import() {
 
 	/* A cooked material carries no expressions (5.x drops the list, 4.x keeps it with every entry
 	 * nulled), so either way the graph is asked of Mirror, which rebuilds it from the shaders */
-	if ((!HasExpressionList(Props) || HasNullExpressions(Props)) && Cloud::Status::IsOpened()) {
+	if ((!HasExpressionList(Props) || HasNullExpressions(Props) || HasUnreferencedInputs(Props)) && Cloud::Status::IsOpened()) {
 		const FString Path = GetPackage()->GetPathName();
 		const TSharedPtr<FJsonObject> Reconstructed = Cloud::Export::GetReconstructedMaterialBlocking(Path);
 		const TArray<TSharedPtr<FJsonValue>>* ReconstructedExports = nullptr;

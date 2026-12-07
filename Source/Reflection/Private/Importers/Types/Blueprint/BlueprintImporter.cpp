@@ -1819,6 +1819,15 @@ int32 IBlueprintImporter::ConstructGraphs() {
 
 			const FDecided* Into = nullptr;
 
+			/* Every member the one handler writes, not just the first.
+			 *
+			 * A node fed two members from one struct (a blend space's X and Y off the halves of a
+			 * Vector2D, say) has a single handler that breaks the struct once and writes both,
+			 * one after the other, before jumping back out. Stopped at the first write, only that
+			 * pin is answered: the other is left hidden among the events and the node reads zero
+			 * there every frame, which for a blend space is one whole axis standing still. */
+			TArray<const FDecided*> Also;
+
 			for (int32 Index = At; Index < Ubergraphed.Num(); ++Index) {
 				const FUObjectJsonValueExport& One = Ubergraphed[Index];
 
@@ -1856,6 +1865,59 @@ int32 IBlueprintImporter::ConstructGraphs() {
 				if (Token == TEXT("EX_Return") || Token == TEXT("EX_EndOfScript")) break;
 			}
 
+			/* Read on past the first write while it still runs straight, taking every further
+			 * write onto the same node. One onto another node is somebody else's, and ends it. */
+			if (Into != nullptr) {
+				int32 Index = INDEX_NONE;
+
+				for (int32 Find = At; Find < Ubergraphed.Num(); ++Find) {
+					if (Ubergraphed[Find].GetInteger(TEXT("StatementIndex"), INDEX_NONE) == To) {
+						Index = Find + 1;
+
+						break;
+					}
+				}
+
+				for (; Index != INDEX_NONE && Index < Ubergraphed.Num(); ++Index) {
+					const FUObjectJsonValueExport& One = Ubergraphed[Index];
+					const FString Token = One.GetString(TEXT("Token"));
+
+					if (Token == TEXT("EX_Jump") || Token == TEXT("EX_JumpIfNot") || Token == TEXT("EX_ComputedJump")
+						|| Token == TEXT("EX_PushExecutionFlow") || Token == TEXT("EX_PopExecutionFlow")
+						|| Token == TEXT("EX_PopExecutionFlowIfNot") || Token == TEXT("EX_Return") || Token == TEXT("EX_EndOfScript")) {
+						break;
+					}
+
+					const FUObjectJsonValueExport Variable = One.GetObject(TEXT("Variable"));
+
+					if (Variable.GetString(TEXT("Token")) != TEXT("EX_StructMemberContext")) continue;
+
+					FString Owner, Member;
+
+					ReadStructMemberContext(Variable, Owner, Member);
+
+					const FDecided* Found = nullptr;
+
+					for (const FDecided& Says : Decides) {
+						if (Says.Owner == Owner && Says.Member == FName(*Member)) {
+							Found = &Says;
+
+							break;
+						}
+					}
+
+					if (Found == nullptr) continue;
+
+					if (Found->Owner != Into->Owner || Found->Pin == nullptr || Into->Pin == nullptr
+						|| Found->Pin->GetOwningNode() == nullptr || Found->Pin->GetOwningNode()->GetGraph() != Into->Pin->GetOwningNode()->GetGraph()) {
+						break;
+					}
+
+					Also.Add(Found);
+					To = One.GetInteger(TEXT("StatementIndex"), To);
+				}
+			}
+
 			if (To == INDEX_NONE || To < From) continue;
 
 			if (Into == nullptr || Into->Pin == nullptr || Into->Pin->GetOwningNode() == nullptr) continue;
@@ -1875,6 +1937,12 @@ int32 IBlueprintImporter::ConstructGraphs() {
 
 			Made->Only(From, To);
 			Made->HandsInto(Into->Owner, Into->Member, Into->Pin);
+
+			for (const FDecided* More : Also) {
+				Made->HandsInto(More->Owner, More->Member, More->Pin);
+
+				UE_LOG(LogReflection, Display, TEXT("%d..%d also decides '%s.%s'"), From, To, *More->Owner, *More->Member.ToString());
+			}
 
 			/* And out of the events, where it was never written */
 			Ubergraph->LeaveOut(From, To);

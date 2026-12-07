@@ -1,6 +1,7 @@
 /* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Materials/MaterialFunctionImporter.h"
+#include "Modules/Cloud/Cloud.h"
 #include "RenderingThread.h"
 #include "Factories/MaterialFunctionFactoryNew.h"
 #if !UE4_25_BELOW
@@ -12,6 +13,26 @@
 #if UE4_25_BELOW
 #include "Materials/MaterialFunction.h"
 #endif
+
+namespace {
+	/* A cooked function's expression list, with a null for every expression the cook dropped */
+	bool HasNullExpressionList(const TSharedPtr<FJsonObject>& Properties) {
+		const TArray<TSharedPtr<FJsonValue>>* Expressions = nullptr;
+
+		if (!Properties->TryGetArrayField(TEXT("FunctionExpressions"), Expressions)) {
+			const TSharedPtr<FJsonObject>* Collection;
+			if (!Properties->TryGetObjectField(TEXT("ExpressionCollection"), Collection) || !(*Collection)->TryGetArrayField(TEXT("Expressions"), Expressions)) {
+				return false;
+			}
+		}
+
+		for (const TSharedPtr<FJsonValue>& Expression : *Expressions) {
+			if (!Expression.IsValid() || Expression->IsNull()) return true;
+		}
+
+		return false;
+	}
+}
 
 UObject* IMaterialFunctionImporter::CreateAsset(UObject* CreatedAsset) {
 	/* Reflected again over one that is already loaded: rebuilt in place rather than constructed in
@@ -53,7 +74,37 @@ bool IMaterialFunctionImporter::Import() {
 
 	/* Define editor only data from the JSON */
 	FUObjectExportContainer* ExpressionContainer = new FUObjectExportContainer();
-	const TSharedPtr<FJsonObject> Props = FindMaterialData(GetAssetType(), ExpressionContainer);
+	TSharedPtr<FJsonObject> Props = FindMaterialData(GetAssetType(), ExpressionContainer);
+	bool bUsedReconstruction = false;
+
+	/* A cooked function keeps only the expressions that name an asset, every other entry nulled, so
+	 * Mirror is asked for the graph it reversed out of the materials calling the function. What the
+	 * cook kept is dropped for it, as those nodes are only part of what the rebuilt graph holds. */
+	if (Props.IsValid() && HasNullExpressionList(Props) && Cloud::Status::IsOpened()) {
+		const FString Path = GetPackage()->GetPathName();
+		const TSharedPtr<FJsonObject> Reconstructed = Cloud::Export::GetReconstructedMaterialFunctionBlocking(Path);
+		const TArray<TSharedPtr<FJsonValue>>* ReconstructedExports = nullptr;
+
+		if (Reconstructed.IsValid() && Reconstructed->TryGetArrayField(TEXT("exports"), ReconstructedExports) && ReconstructedExports->Num() > 0) {
+			GetContainer()->RemoveExportsOfTypeStartingWith(TEXT("MaterialExpression"));
+			GetContainer()->Append(*ReconstructedExports);
+			bUsedReconstruction = true;
+
+			delete ExpressionContainer;
+			ExpressionContainer = new FUObjectExportContainer();
+			Props = FindMaterialData(GetAssetType(), ExpressionContainer);
+
+			const TArray<TSharedPtr<FJsonValue>>* Warnings = nullptr;
+			if (Reconstructed->TryGetArrayField(TEXT("warnings"), Warnings)) {
+				for (const TSharedPtr<FJsonValue>& Warning : *Warnings) {
+					FImportIssues::Report(EImportIssue::Data, TEXT("The function was reversed from its callers"),
+						FString::Printf(TEXT("'%s': %s"), *GetAssetName(), *Warning->AsString()));
+				}
+			}
+
+			UE_LOG(LogReflection, Log, TEXT("Reversed material function %s from the materials calling it (%d expressions)"), *Path, ExpressionContainer->Num());
+		}
+	}
 
 	/* Map out each expression for easier access */
 	ConstructExpressions(ExpressionContainer);
@@ -83,8 +134,17 @@ bool IMaterialFunctionImporter::Import() {
 	/* Iterate through all the expressions, and set properties */
 	PropagateExpressions(ExpressionContainer);
 
-	/* Deserialize any properties */
-	GetObjectSerializer()->DeserializeObjectProperties(GetAssetData(), MaterialFunction);
+	/* Deserialize any properties. Once the graph is rebuilt, the cooked expression list is the one
+	 * full of nulls: applied, it would empty the function of every node just made for it. */
+	TSharedPtr<FJsonObject> AssetProperties = GetAssetData();
+
+	if (bUsedReconstruction && AssetProperties.IsValid()) {
+		AssetProperties = MakeShareable(new FJsonObject(*AssetProperties));
+		AssetProperties->RemoveField(TEXT("FunctionExpressions"));
+		AssetProperties->RemoveField(TEXT("ExpressionCollection"));
+	}
+
+	GetObjectSerializer()->DeserializeObjectProperties(AssetProperties, MaterialFunction);
 
 	/* Everything is wired by this point, which is what dropping an output needs */
 	PruneMissingMaterialAttributes(MaterialFunction);

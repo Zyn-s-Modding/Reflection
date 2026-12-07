@@ -350,6 +350,25 @@ int32 TMeshGeometry::RebuildLodModels(USkeletalMesh* SkeletalMesh, const TShared
 			continue;
 		}
 
+		/* The faces above name their section, not a slot, so the builder hands section N slot N.
+		 * The cook can point a section anywhere (player_body's head draws with the empty "invis"
+		 * slot 8, not head_m in slot 4), and nothing after this matches by name the way the newer
+		 * build does, so each section is put back on the slot it was cooked with. The builder
+		 * makes a section per material it saw, so its index is the source section's. */
+		{
+			const int32 SlotCount = MeshMaterials(SkeletalMesh).Num();
+			for (FSkelMeshSection& Built : ImportedModel->LODModels[LodIndex].Sections) {
+				const int32 SourceSection = Built.MaterialIndex;
+				if (!SectionsJson->IsValidIndex(SourceSection)) continue;
+				const TSharedPtr<FJsonObject> SectionJson = (*SectionsJson)[SourceSection]->AsObject();
+				if (!SectionJson.IsValid()) continue;
+				const int32 CookedMaterial = SectionJson->GetIntegerField(TEXT("MaterialIndex"));
+				if (CookedMaterial < 0 || CookedMaterial >= SlotCount || CookedMaterial == SourceSection) continue;
+				UE_LOG(LogReflection, Display, TEXT("LOD %d section %d: put back on cooked material slot %d"), LodIndex, SourceSection, CookedMaterial);
+				Built.MaterialIndex = static_cast<uint16>(CookedMaterial);
+			}
+		}
+
 		/* The builder leaves this to whoever called it, and the render data is sized from it. At
 		 * zero the vertex buffer holds no texture coordinates, and the shader that goes looking for
 		 * them is handed a stream that isn't there. */
