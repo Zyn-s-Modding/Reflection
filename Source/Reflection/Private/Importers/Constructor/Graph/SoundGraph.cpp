@@ -392,7 +392,8 @@ void ISoundGraph::SetupNodes(const USoundCue* SoundCueAsset, TMap<FString, USoun
 
 		/* Deserialize Node Properties */
 		GetObjectSerializer()->DeserializeObjectProperties(RemovePropertiesShared(NodeProperties, TArray<FString> {
-			"ChildNodes"
+			"ChildNodes",
+			"SoundWaveAssetPtr"
 		}), *CurrentNode);
 
 		/* Import Sound Wave */
@@ -410,11 +411,23 @@ void ISoundGraph::SetupNodes(const USoundCue* SoundCueAsset, TMap<FString, USoun
 
 					if (AssetPtrObject.IsValid()) {
 						AssetPtrObject->TryGetStringField(TEXT("AssetPathName"), AssetPtr);
+
+						FString SubPath;
+						int32 Slash;
+						if (AssetPtrObject->TryGetStringField(TEXT("SubPathString"), SubPath) && !SubPath.IsEmpty()
+							&& AssetPtr.FindLastChar(TEXT('/'), Slash) && !AssetPtr.Mid(Slash).Contains(TEXT("."))
+							&& !SubPath.Contains(TEXT(".")) && !SubPath.Contains(TEXT(":"))) {
+							AssetPtr += TEXT(".") + SubPath;
+						}
 					}
 				}
 
 				if (AssetPtr.IsEmpty()) {
 					continue;
+				}
+
+				if (!AssetPtr.Contains(TEXT("."))) {
+					AssetPtr += TEXT(".") + FPackageName::GetShortName(AssetPtr);
 				}
 
 				/* Looked for where it is here, which a redirect may have moved it from */
@@ -433,6 +446,8 @@ void ISoundGraph::SetupNodes(const USoundCue* SoundCueAsset, TMap<FString, USoun
 
 				if (SoundWave != nullptr) {
 					WavePlayerNode->SetSoundWave(SoundWave);
+				} else if (const FSoftObjectProperty* AssetPtrProperty = FindFProperty<FSoftObjectProperty>(USoundNodeWavePlayer::StaticClass(), TEXT("SoundWaveAssetPtr"))) {
+					AssetPtrProperty->SetPropertyValue_InContainer(WavePlayerNode, FSoftObjectPtr(FSoftObjectPath(FRRedirects::RedirectReference(AssetPtr))));
 				}
 			}
 		}
