@@ -680,7 +680,11 @@ void IControlRigImporter::ConstructGraph(UControlRigBlueprint* Blueprint) const 
 
 	if (bHasLoop) {
 		if (const URigHierarchy* Hierarchy = RigHierarchyOf(Blueprint)) {
+#if UE5_7_BEYOND
 			FRigVMEdGraphDisplaySettings& DisplaySettings = static_cast<IRigVMAssetInterface*>(Blueprint)->GetRigGraphDisplaySettings();
+#else
+			FRigVMEdGraphDisplaySettings& DisplaySettings = Blueprint->RigGraphDisplaySettings;
+#endif
 
 			DisplaySettings.NodeRunLimit = FMath::Max(DisplaySettings.NodeRunLimit, Hierarchy->Num());
 		}

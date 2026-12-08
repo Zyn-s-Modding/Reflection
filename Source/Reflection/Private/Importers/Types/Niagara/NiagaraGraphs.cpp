@@ -316,7 +316,7 @@ namespace {
 		if (Interface == nullptr) return false;
 
 		TArray<FNiagaraFunctionSignature> Functions;
-#if UE5_7_BEYOND
+#if UE5_4_BEYOND
 		Interface->GetFunctionSignatures(Functions);
 #else
 		Interface->GetFunctions(Functions);

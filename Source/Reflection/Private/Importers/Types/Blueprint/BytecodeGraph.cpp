@@ -3729,27 +3729,27 @@ UK2Node* FBytecodeGraph::PlaceCall(const FUObjectJsonValueExport& Expression, UE
 		const FString Determines = Function->GetMetaData(FBlueprintMetadata::MD_DynamicOutputType);
 		const UEdGraphPin* ClassPin = Node->FindPin(FName(*Determines), EGPD_Input);
 
-		UClass* Handed = nullptr;
+		UClass* HandedClass = nullptr;
 
 		if (ClassPin != nullptr) {
 			if (ClassPin->LinkedTo.Num() > 0 && ClassPin->LinkedTo[0] != nullptr) {
-				Handed = Cast<UClass>(ClassPin->LinkedTo[0]->PinType.PinSubCategoryObject.Get());
+				HandedClass = Cast<UClass>(ClassPin->LinkedTo[0]->PinType.PinSubCategoryObject.Get());
 			} else if (const UBlueprint* Drawn = Cast<UBlueprint>(ClassPin->DefaultObject)) {
-				Handed = Drawn->GeneratedClass;
+				HandedClass = Drawn->GeneratedClass;
 			} else {
-				Handed = Cast<UClass>(ClassPin->DefaultObject);
+				HandedClass = Cast<UClass>(ClassPin->DefaultObject);
 			}
 		}
 
-		if (Handed != nullptr) {
+		if (HandedClass != nullptr) {
 			const FString Param = Function->GetMetaData(FBlueprintMetadata::MD_DynamicOutputParam);
 			const FName Answer = Param.IsEmpty() ? UEdGraphSchema_K2::PN_ReturnValue : FName(*Param);
 
 			if (UEdGraphPin* Out = Node->FindPin(Answer, EGPD_Output)) {
-				const UClass* Declared = Cast<UClass>(Out->PinType.PinSubCategoryObject.Get());
+				const UClass* DeclaredClass = Cast<UClass>(Out->PinType.PinSubCategoryObject.Get());
 
-				if (Declared != nullptr && Handed != Declared && Handed->IsChildOf(Declared)) {
-					Out->PinType.PinSubCategoryObject = Handed;
+				if (DeclaredClass != nullptr && HandedClass != DeclaredClass && HandedClass->IsChildOf(DeclaredClass)) {
+					Out->PinType.PinSubCategoryObject = HandedClass;
 				}
 			}
 		}

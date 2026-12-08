@@ -166,6 +166,10 @@ namespace {
 		Source->UpdateAndRegisterForExecution(Options);
 
 		const bool bHasGraph = FMetasoundFrontendRegistryContainer::Get()->GetGraph(Source->GetGraphRegistryKey()).IsValid();
+#elif UE5_4_BEYOND
+		Source->RegisterGraphWithFrontend(Options);
+
+		const bool bHasGraph = FMetasoundFrontendRegistryContainer::Get()->GetGraph(Source->GetGraphRegistryKey()).IsValid();
 #else
 		Source->RegisterGraphWithFrontend(Options);
 
