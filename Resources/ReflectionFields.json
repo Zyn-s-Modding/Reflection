@@ -25,6 +25,7 @@
     "Transform": { "Fields": ["IsRotationNormalized"], "Why": "worked out by the exporter from the rotation" },
     "DataTable": { "Fields": ["Rows"], "Why": "the data table importer adds each row itself, into the row map that has no property" },
     "SoundWave": { "Fields": ["CompressedFormatData", "RawData", "RunningPlatformData"], "Why": "the cooked audio, which comes over as the wav file the sound factory imports" },
+    "SoundClassProperties": { "Fields": ["StereoBleed"], "Why": "removed in UE5, whose audio mixer has no stereo bleed; the value is dropped" },
     "ExpressionInput": { "Fields": ["ExpressionName"], "Why": "the material graph rebuild links inputs by expression itself" },
     "MaterialExpressionSetMaterialAttributes": { "Fields": ["AttributeSetNames"], "Why": "the material importer turns the attribute names into AttributeSetTypes and sizes Inputs to match" },
     "MaterialInput": { "Fields": ["ExpressionName"], "Why": "the material graph rebuild links inputs by expression itself" },
