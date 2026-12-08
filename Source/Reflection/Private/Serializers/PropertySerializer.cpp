@@ -137,6 +137,16 @@ namespace {
 		FString Path = InPath;
 		FString SubPath = InSubPath;
 
+		{
+			int32 Slash;
+			if (!SubPath.IsEmpty() && Path.StartsWith(TEXT("/")) && Path.FindLastChar(TEXT('/'), Slash)
+				&& !Path.Mid(Slash).Contains(TEXT(".")) && !Path.Contains(TEXT("'"))
+				&& !SubPath.Contains(TEXT(".")) && !SubPath.Contains(TEXT(":"))) {
+				Path = Path + TEXT(".") + SubPath;
+				SubPath.Reset();
+			}
+		}
+
 		/* A subobject written onto the end of the path rather than beside it */
 		{
 			int32 Colon;
