@@ -1350,10 +1350,17 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 		}
 #endif
 		
+		if ((NewJsonValue->Type == EJson::Number || NewJsonValue->Type == EJson::Boolean)
+			&& StructProperty->Struct->FindPropertyByName(TEXT("Default")) != nullptr) {
+			const TSharedRef<FJsonObject> Wrapped = MakeShared<FJsonObject>();
+			Wrapped->SetField(TEXT("Default"), NewJsonValue);
+			NewJsonValue = MakeShared<FJsonValueObject>(Wrapped);
+		}
+
 		/* JSON for FGuids are FStrings */
 		FString OutString;
-		
-		if (JsonValue->TryGetString(OutString)) {
+
+		if (JsonValue->Type == EJson::String && JsonValue->TryGetString(OutString)) {
 			FGuid GUID = StringToGuid(OutString); /* Create GUID from String */
 
 			TSharedRef<FJsonObject> SharedObject = MakeShareable(new FJsonObject());
