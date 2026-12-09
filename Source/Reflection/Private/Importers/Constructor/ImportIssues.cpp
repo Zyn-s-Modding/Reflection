@@ -11,6 +11,7 @@
 #include "Settings/Redirector.h"
 
 #include "Dom/JsonObject.h"
+#include "HAL/FileManager.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/FileHelper.h"
 #include "Serialization/JsonSerializer.h"
@@ -324,14 +325,24 @@ namespace {
 		return Aliases;
 	}
 
-	/* Resources/ReflectionFields.json, read the first time a field is asked about */
-	void ReadKnownFields() {
-		static bool bRead = false;
-		if (bRead) return;
-		bRead = true;
+	/* Fields the importers mark handled in code, kept when the data file is read again */
+	TSet<FString>& MarkedFields() {
+		static TSet<FString> Fields;
+		return Fields;
+	}
 
+	/* Resources/ReflectionFields.json, read the first time a field is asked about and again whenever the file changes */
+	void ReadKnownFields() {
+		static FDateTime ReadStamp = FDateTime::MinValue();
 		const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("Reflection"));
 		const FString File = Plugin.IsValid() ? Plugin->GetBaseDir() / TEXT("Resources/ReflectionFields.json") : FString();
+		const FDateTime Stamp = File.IsEmpty() ? FDateTime::MinValue() : IFileManager::Get().GetTimeStamp(*File);
+		if (ReadStamp != FDateTime::MinValue() && Stamp == ReadStamp) return;
+		ReadStamp = Stamp == FDateTime::MinValue() ? FDateTime::MaxValue() : Stamp;
+
+		HandledFields() = MarkedFields();
+		RebuiltFields().Reset();
+		FieldAliases().Reset();
 		FString Text;
 		TSharedPtr<FJsonObject> Root;
 		if (File.IsEmpty() || !FFileHelper::LoadFileToString(Text, *File) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) || !Root.IsValid()) {
@@ -408,6 +419,7 @@ namespace {
 }
 
 void FImportIssues::MarkFieldHandled(const FString& TypeName, const FString& Field) {
+	MarkedFields().Add(TypeName + TEXT(".") + Field);
 	HandledFields().Add(TypeName + TEXT(".") + Field);
 }
 
