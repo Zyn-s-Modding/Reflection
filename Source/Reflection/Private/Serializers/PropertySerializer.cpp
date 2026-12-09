@@ -1374,8 +1374,11 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 		if (StructProperty->Struct == FFontData::StaticStruct()) {
 			FFontData* FontData = static_cast<FFontData*>(OutValue);
 			TSharedPtr<FJsonObject> JsonObject = NewJsonValue->AsObject();
-			
+
 			if (JsonObject->HasField(TEXT("LocalFontFaceAsset"))) {
+				/* The font face a cooked font data serializes as LocalFontFaceAsset, placed here as the
+				 * FontFaceAsset, so the unplaced-field report leaves it out */
+				FImportIssues::MarkFieldHandled(TEXT("FontData"), TEXT("LocalFontFaceAsset"));
 				TSharedPtr<FJsonObject> LocalFontFaceExport = JsonObject->GetObjectField(TEXT("LocalFontFaceAsset"));
 
 				if (Importer == nullptr) {

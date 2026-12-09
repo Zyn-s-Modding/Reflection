@@ -161,6 +161,18 @@ void FImportIssues::Finish() {
 	UE_LOG(LogReflection, Warning, TEXT("Reflection finished with %d issue(s) across %d asset(s)."), NumIssues(), GAssets.Num());
 
 	if (!IsRunningCommandlet()) {
+		/* The panel closes with the editor, so every line of it goes in the log too, as the commandlet writes them */
+		for (const TSharedPtr<FImportIssueAsset>& Asset : GAssets) {
+			UE_LOG(LogReflection, Display, TEXT("  %s (%s) - %s"), *Asset->Name, *Asset->Type, *Asset->Path);
+			for (const TSharedPtr<FImportIssue>& Issue : Asset->Issues) {
+				UE_LOG(LogReflection, Display, TEXT("    [%s] %s%s%s"),
+					*GetImportIssueText(Issue->Kind).ToString(),
+					*Issue->Summary,
+					Issue->Count > 1 ? *FString::Printf(TEXT(" (x%d)"), Issue->Count) : TEXT(""),
+					Issue->Detail.IsEmpty() ? TEXT("") : *(TEXT(": ") + Issue->Detail));
+			}
+		}
+
 		SImportIssuesPanel::Open();
 	}
 }

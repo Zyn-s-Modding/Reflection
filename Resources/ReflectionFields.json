@@ -30,7 +30,7 @@
     "ExpressionInput": { "Fields": ["ExpressionName"], "Why": "the material graph rebuild links inputs by expression itself" },
     "MaterialExpressionSetMaterialAttributes": { "Fields": ["AttributeSetNames"], "Why": "the material importer turns the attribute names into AttributeSetTypes and sizes Inputs to match" },
     "MaterialInput": { "Fields": ["ExpressionName"], "Why": "the material graph rebuild links inputs by expression itself" },
-    "Material": { "Fields": ["CachedExpressionData", "LoadedMaterialResources", "ReferencedDefaultTextures"], "Why": "cooked caches the editor rebuilds when the material compiles" },
+    "Material": { "Fields": ["CachedExpressionData", "LoadedMaterialResources", "ReferencedDefaultTextures", "MaterialFunctionInfos", "MaterialParameterCollectionInfos"], "Why": "cooked caches the editor rebuilds when the material compiles; the function and parameter collection dependency lists moved into CachedExpressionData in UE5" },
     "MaterialInstanceConstant": { "Fields": ["CachedData", "LoadedMaterialResources", "ReferencedDefaultTextures"], "Why": "cooked caches the editor rebuilds when the instance compiles" },
     "NiagaraSystem": { "Fields": ["EmitterCompiledStructs", "ScriptRuntimeCompiledDataForEditor", "ScriptRuntimeCookedDataMap", "SystemStateDataStruct"], "Why": "cooked compile results: the emitter compiled structs are read by the system importer itself, and the rest is rebuilt when the system compiles again on save" },
     "VersionedNiagaraEmitterData": { "Fields": ["InterpolatedSpawnMode"], "Why": "carried by the spawn script's usage, which the emitter importer matches bInterpolatedSpawning to" },
