@@ -13,7 +13,6 @@
   },
   "Rebuilt": {
     "SkeletalMeshSamplingRegionBuiltData": { "Fields": ["TriangleIndices", "Vertices", "BoneIndices", "AreaWeightedSampler"], "By": "each sampling region's triangles, vertices, bones and sampler, built by FSkeletalMeshSamplingInfo::BuildRegions after the mesh is imported" },
-    "StaticMesh": { "Fields": ["LightingGuid"], "By": "made new when the mesh is built" }
   },
   "Ignored": {
     "*": {
@@ -39,6 +38,7 @@
     "SkeletalMeshSamplingLODBuiltData": { "Fields": ["AreaWeightedTriangleSampler"], "Why": "the skeletal mesh importer copies each LOD's whole-mesh sampler over the one the engine builds, and reports a LOD whose triangles no longer fit it" },
     "SkeletalMeshLODInfo": { "Fields": ["CachedHasVertexColors", "CachedMorphTargetNames", "CachedSkinWeightProfileNames", "CachedVertexColorGuid", "TriangleCount", "VertexCount", "Bounds", "TriangleSortSettings"], "Why": "worked out from the mesh, which is rebuilt from its render data; TriangleSortSettings because triangle sorting was removed in 4.19 with no replacement, so its value is dropped" },
     "MeshSectionInfo": { "Fields": ["FirstIndex", "MaxVertexIndex", "MinVertexIndex", "NumTriangles"], "Why": "copied from the render data the mesh is rebuilt from" },
+    "StaticMesh": { "Fields": ["LightingGuid"], "Why": "a new GUID made each time the engine builds lightmaps for the mesh; always differs from the source" },
     "SkeletalMesh": { "Fields": ["LODModels", "NaniteResources", "SkeletalMaterials"], "Why": "read by the skeletal mesh importer itself (geometry, and materials matched by slot)" },
     "Skeleton": { "Fields": ["ReferenceSkeleton", "Guid", "NameMappings", "ExistingMarkerNames", "AnimRetargetSources"], "Why": "read by the skeleton importer itself" },
     "TextureSource": { "Fields": ["LayerColorInfo_LockProtected"], "Why": "an internal copy the texture source keeps of its layer info" },
