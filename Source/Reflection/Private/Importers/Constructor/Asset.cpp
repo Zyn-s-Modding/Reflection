@@ -179,6 +179,10 @@ static void EnsurePluginMounted(const FString& PluginName, const FString& Destin
 #if UE4_21_BELOW
 		/* A plugin can only be mounted on demand from 4.22 on */
 		const bool bMounted = false;
+#elif !ENGINE_UE5
+		/* UE4 mounts without saying whether it worked: the mount point says so afterwards */
+		IPluginManager::Get().MountExplicitlyLoadedPlugin(PluginName);
+		const bool bMounted = PackageMountPointExists(TEXT("/") + PluginName + TEXT("/"));
 #else
 		const bool bMounted = IPluginManager::Get().MountExplicitlyLoadedPlugin(PluginName);
 #endif

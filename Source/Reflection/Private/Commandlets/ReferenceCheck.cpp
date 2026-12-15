@@ -35,7 +35,7 @@ namespace ReflectReferenceCheck {
 			return *this;
 		}
 
-#if !UE4_21_BELOW
+#if ENGINE_UE5
 		virtual FArchive& operator<<(FObjectPtr& Value) override {
 			UObject* Object = Value.Get();
 

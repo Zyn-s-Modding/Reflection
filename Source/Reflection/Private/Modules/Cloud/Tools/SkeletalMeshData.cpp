@@ -25,7 +25,9 @@
 #include "Settings/Redirector.h"
 #include "Rendering/SkeletalMeshLODRenderData.h"
 #include "Rendering/SkeletalMeshRenderData.h"
+#if UE5_1_BEYOND
 #include "SkinnedAssetCompiler.h"
+#endif
 #include "Engine/SkeletalMeshSampling.h"
 #include "Rendering/SkeletalMeshModel.h"
 #include "Rendering/SkeletalMeshLODModel.h"

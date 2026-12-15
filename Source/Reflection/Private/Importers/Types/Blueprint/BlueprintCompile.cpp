@@ -610,7 +610,7 @@ static void SettleEffectComponents(const UBlueprint* Blueprint) {
 	if (Shape != nullptr) {
 		*Shape = 0;
 
-#if !UE4_21_BELOW
+#if ENGINE_UE5
 		Defaults->PostCDOCompiled(UObject::FPostCDOCompiledContext());
 #endif
 	}

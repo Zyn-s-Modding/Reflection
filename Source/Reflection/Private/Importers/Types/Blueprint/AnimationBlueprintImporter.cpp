@@ -98,7 +98,7 @@ int32 IAnimationBlueprintImporter::ConstructBlendOptions() {
 	return Said;
 }
 
-#if UE4_21_BELOW
+#if !ENGINE_UE5
 /* 4.22 is where an anim blueprint learned to name its parent and a class to answer which node a
  * property index is. Before it the parent is the blueprint behind the parent class, and the node is
  * looked up the other way round, from the map of nodes to their indices, up the class chain. */
@@ -149,7 +149,7 @@ int32 IAnimationBlueprintImporter::ConstructParentAssetOverrides() {
 	if (Properties.Num() == 0) return 0;
 
 	{
-#if UE4_21_BELOW
+#if !ENGINE_UE5
 		UAnimBlueprint* Parent = ParentAnimBlueprintOf(AnimBlueprint);
 #else
 		UAnimBlueprint* Parent = UAnimBlueprint::GetParentAnimBlueprint(AnimBlueprint);
@@ -219,7 +219,7 @@ int32 IAnimationBlueprintImporter::ConstructParentAssetOverrides() {
 
 		if (Said == nullptr || !(*Said).IsValid() || (*Said)->IsNull()) continue;
 
-#if UE4_21_BELOW
+#if !ENGINE_UE5
 		const UAnimGraphNode_Base* Drawn = Cast<UAnimGraphNode_Base>(VisualNodeFromNodePropertyIndex(Class, *At));
 #else
 		const UAnimGraphNode_Base* Drawn = Cast<UAnimGraphNode_Base>(Class->GetVisualNodeFromNodePropertyIndex(*At, EPropertySearchMode::Hierarchy));
@@ -941,7 +941,7 @@ UAnimBlueprint* IAnimationBlueprintImporter::CreateAnimBlueprint(UClass* ParentC
 		 * that runs one of its layers finds no signature to make its pose pins from. */
 		{
 			UAnimBlueprint* Animation = Cast<UAnimBlueprint>(Made);
-#if !UE4_21_BELOW
+#if ENGINE_UE5
 			if (Animation != nullptr && BlueprintType == BPTYPE_Interface && Animation->TargetSkeleton == nullptr) {
 				Animation->bIsTemplate = true;
 			}

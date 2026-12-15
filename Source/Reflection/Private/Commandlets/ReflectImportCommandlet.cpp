@@ -4,11 +4,11 @@
 #include "Engine/Compatibility.h"
 
 /* The headless import commandlet drives Niagara, asset compilation and render captures as they are
- * from 4.22 on, so before that it is only a stub saying it isn't there. Imports from the editor
+ * in UE5, so before that it is only a stub saying it isn't there. Imports from the editor
  * itself are unaffected. */
-#if UE4_21_BELOW
+#if !ENGINE_UE5
 int32 UReflectImportCommandlet::Main(const FString& Params) {
-	UE_LOG(LogTemp, Error, TEXT("ReflectImport is not available on this engine version (4.22 or newer is needed)"));
+	UE_LOG(LogTemp, Error, TEXT("ReflectImport is not available on this engine version (UE5 is needed)"));
 
 	return 1;
 }
@@ -52,7 +52,7 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 #include "NiagaraSystem.h"
 #include "FXSystem.h"
 #include "SceneInterface.h"
-#if !UE4_21_BELOW
+#if ENGINE_UE5
 #include "AssetCompilingManager.h"
 #endif
 #include "ShaderCompiler.h"
@@ -68,7 +68,10 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 #include "NiagaraEmitterInstance.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystemInstance.h"
+/* 5.0 put the running instance behind a controller */
+#if ENGINE_UE5
 #include "NiagaraSystemInstanceController.h"
+#endif
 /* 5.0 gathered what a save is told into a header of its own */
 #if ENGINE_UE5
 #include "UObject/SavePackage.h"
@@ -487,7 +490,7 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 			/* A GPU emitter is only ready once its compute shader is, and those compile through the
 			 * shader compiler rather than with the scripts */
 			GShaderCompilingManager->FinishAllCompilation();
-#if !UE4_21_BELOW
+#if ENGINE_UE5
 			FAssetCompilingManager::Get().FinishAllCompilation();
 #endif
 
@@ -574,8 +577,12 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 			const int32 Ticks = FMath::Max(1, FMath::RoundToInt(Seconds * 30.0f));
 			Component->AdvanceSimulation(Ticks, 1.0f / 30.0f);
 
+#if ENGINE_UE5
 			FNiagaraSystemInstanceControllerPtr Controller = Component->GetSystemInstanceController();
 			FNiagaraSystemInstance* Instance = Controller.IsValid() ? Controller->GetSystemInstance_Unsafe() : nullptr;
+#else
+			FNiagaraSystemInstance* Instance = Component->GetSystemInstance();
+#endif
 			if (Instance == nullptr) {
 				UE_LOG(LogReflectImport, Error, TEXT("\"%s\" has no running instance after %.2fs (not ready to run?)"), *Probed, Seconds);
 				return 1;
@@ -666,7 +673,7 @@ int32 UReflectImportCommandlet::Main(const FString& Params) {
 
 					/* Everything the picture draws with, compiled before it is drawn */
 					GShaderCompilingManager->FinishAllCompilation();
-#if !UE4_21_BELOW
+#if ENGINE_UE5
 					FAssetCompilingManager::Get().FinishAllCompilation();
 #endif
 
