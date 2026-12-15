@@ -7,6 +7,8 @@
 #include "Rendering/SkeletalMeshRenderData.h"
 
 #include "Dom/JsonObject.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 #include "Animation/AnimSequence.h"
 
 #include "Engine/SkeletalMeshSocket.h"
@@ -188,7 +190,7 @@ void TSkeletalMeshData::Process(UObject* Object, const TArray<TSharedPtr<FJsonVa
 				SkeletalMesh->PostEditChange();
 			}
 
-			RebuildSamplingData(SkeletalMesh);
+			RebuildSamplingData(SkeletalMesh, Properties);
 
 			BrowseToWhenFinished(SkeletalMesh);
 		}
@@ -273,7 +275,7 @@ int32 TSkeletalMeshData::ApplySectionUserData(USkeletalMesh* Mesh, const TShared
 #endif
 }
 
-void TSkeletalMeshData::RebuildSamplingData(USkeletalMesh* Mesh) {
+void TSkeletalMeshData::RebuildSamplingData(USkeletalMesh* Mesh, const TSharedPtr<FJsonObject>& Properties) {
 #if WITH_EDITORONLY_DATA
 	/* Sampling data is built data: for each LOD a whole-mesh area-weighted triangle sampler, for each
 	 * named region its triangles, vertices, bones and sampler, all made from the mesh's triangles.
@@ -297,7 +299,66 @@ void TSkeletalMeshData::RebuildSamplingData(USkeletalMesh* Mesh) {
 	FSkeletalMeshSamplingInfo Sampling = Mesh->GetSamplingInfo();
 	Sampling.BuildRegions(Mesh);
 	Sampling.BuildWholeMesh(Mesh);
+
+	/* The whole-mesh sampler of a LOD has one entry per triangle of the LOD, in index buffer order.
+	 * Where the source's has as many entries as the LOD now has triangles, it is the game's own and
+	 * is put back over the one just built. Where the source's is empty (the LOD doesn't sample
+	 * uniformly) nothing was lost, and only a sampler that doesn't fit is left as the engine built it. */
+	const TArray<TSharedPtr<FJsonValue>>* SourceLods = nullptr;
+	{
+		const TSharedPtr<FJsonObject>* SourceInfo = nullptr;
+		const TSharedPtr<FJsonObject>* SourceBuilt = nullptr;
+		if (Properties.IsValid() && Properties->TryGetObjectField(TEXT("SamplingInfo"), SourceInfo)
+			&& (*SourceInfo)->TryGetObjectField(TEXT("BuiltData"), SourceBuilt)) {
+			(*SourceBuilt)->TryGetArrayField(TEXT("WholeMeshBuiltData"), SourceLods);
+		}
+	}
+
+	int32 Copied = 0;
+	TArray<FString> NotCopied;
+	/* Sampling is this function's own copy, given back whole by SetSamplingInfo below */
+	FSkeletalMeshSamplingBuiltData& BuiltData = const_cast<FSkeletalMeshSamplingBuiltData&>(Sampling.GetBuiltData());
+	for (int32 Lod = 0; SourceLods != nullptr && Lod < SourceLods->Num(); ++Lod) {
+		const TSharedPtr<FJsonObject>* SourceLod = nullptr;
+		const TSharedPtr<FJsonObject>* SourceSampler = nullptr;
+		if (!(*SourceLods)[Lod]->TryGetObject(SourceLod) || !(*SourceLod)->TryGetObjectField(TEXT("AreaWeightedTriangleSampler"), SourceSampler)) continue;
+
+		const TArray<TSharedPtr<FJsonValue>>* Prob = nullptr;
+		const TArray<TSharedPtr<FJsonValue>>* Alias = nullptr;
+		if (!(*SourceSampler)->TryGetArrayField(TEXT("Prob"), Prob) || !(*SourceSampler)->TryGetArrayField(TEXT("Alias"), Alias)) continue;
+		if (Prob->Num() == 0) continue;
+
+		const int32 Triangles = Render->LODRenderData.IsValidIndex(Lod) ? static_cast<int32>(Render->LODRenderData[Lod].GetTotalFaces()) : 0;
+		if (!BuiltData.WholeMeshBuiltData.IsValidIndex(Lod) || Prob->Num() != Triangles || Alias->Num() != Prob->Num()) {
+			NotCopied.Add(FString::Printf(TEXT("LOD %d samples %d triangle(s), the mesh has %d"), Lod, Prob->Num(), Triangles));
+			continue;
+		}
+
+		/* The sampler keeps its tables to itself and reads them only from an archive */
+		TArray<float> Probabilities;
+		TArray<int32> Aliases;
+		Probabilities.Reserve(Prob->Num());
+		Aliases.Reserve(Alias->Num());
+		for (int32 Entry = 0; Entry < Prob->Num(); ++Entry) {
+			Probabilities.Add(static_cast<float>((*Prob)[Entry]->AsNumber()));
+			Aliases.Add(static_cast<int32>((*Alias)[Entry]->AsNumber()));
+		}
+		float TotalWeight = static_cast<float>((*SourceSampler)->GetNumberField(TEXT("TotalWeight")));
+
+		TArray<uint8> Bytes;
+		FMemoryWriter Writer(Bytes);
+		Writer << Probabilities << Aliases << TotalWeight;
+		FMemoryReader Reader(Bytes);
+		Reader << BuiltData.WholeMeshBuiltData[Lod];
+		Copied++;
+	}
+
 	Mesh->SetSamplingInfo(Sampling);
+
+	if (!IsEmptyOf(NotCopied)) {
+		FImportIssues::Report(EImportIssue::Data, TEXT("Skeletal mesh sampling data was rebuilt by the engine, not copied, where the triangles differ from the source's"),
+			FString::Printf(TEXT("%s: %s"), *Mesh->GetName(), *FString::Join(NotCopied, TEXT("; "))));
+	}
 
 	int32 Uniform = 0;
 	int32 Sampled = 0;
@@ -308,8 +369,8 @@ void TSkeletalMeshData::RebuildSamplingData(USkeletalMesh* Mesh) {
 		Uniform++;
 		Sampled += Built.WholeMeshBuiltData[Lod].AreaWeightedTriangleSampler.GetNumEntries();
 	}
-	UE_LOG(LogReflection, Display, TEXT("\"%s\" sampling data rebuilt by the engine: %d LOD(s), %d with uniform sampling (%d triangle(s) in their samplers), %d region(s)"),
-		*Mesh->GetName(), Built.WholeMeshBuiltData.Num(), Uniform, Sampled, Built.RegionBuiltData.Num());
+	UE_LOG(LogReflection, Display, TEXT("\"%s\" sampling data rebuilt by the engine: %d LOD(s), %d with uniform sampling (%d triangle(s) in their samplers), %d copied from the source, %d region(s)"),
+		*Mesh->GetName(), Built.WholeMeshBuiltData.Num(), Uniform, Sampled, Copied, Built.RegionBuiltData.Num());
 #endif
 }
 

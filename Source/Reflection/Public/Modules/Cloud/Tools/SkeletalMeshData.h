@@ -15,8 +15,9 @@ public:
 	virtual FText GetTooltip() const override { return FText::FromString("Reflects sockets and other properties"); }
 	virtual FSlateIcon GetIcon() const override { return FSlateIcon(FAppStyle::GetAppStyleSetName(), "ClassIcon.SkeletalMeshComponent"); }
 
-	/* Has the engine build the mesh's sampling data again from what was imported, and says what came out */
-	static void RebuildSamplingData(USkeletalMesh* Mesh);
+	/* Has the engine build the mesh's sampling data again from what was imported, puts the source's
+	 * whole-mesh samplers back over it where they fit the mesh, and says what came out */
+	static void RebuildSamplingData(USkeletalMesh* Mesh, const TSharedPtr<FJsonObject>& Properties = nullptr);
 
 protected:
 	/* By reference: the caller writes slots back into the mesh */
