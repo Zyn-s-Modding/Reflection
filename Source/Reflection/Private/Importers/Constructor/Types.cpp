@@ -1,11 +1,9 @@
-/* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Constructor/Types.h"
 
 #include "Settings/ReflectionSettings.h"
 #include "Engine/EngineUtilities.h"
 
-/* Define supported template asset class here */
 TMap<FString, TArray<FString>> ImportTypes::Templated = {
 	{
 		TEXT("Curve Assets"),
@@ -100,6 +98,7 @@ TMap<FString, TArray<FString>> ImportTypes::Templated = {
 		TEXT("Texture Assets"),
 		{
 			TEXT("TextureRenderTarget2D"),
+			TEXT("CanvasRenderTarget2D"),
 			TEXT("RuntimeVirtualTexture"),
 			TEXT("PaperSprite"),
 			TEXT("PaperSpriteAtlas"),
@@ -132,7 +131,6 @@ bool ImportTypes::Allowed(const FString& ImporterType) {
 	return true;
 }
 
-/* Static data, kept out of the header so it builds as C++14 */
 TArray<FString> ImportTypes::Cloud::Blacklisted = { };
 TArray<FString> ImportTypes::Experimental = {
 	"AnimBlueprintGeneratedClass",

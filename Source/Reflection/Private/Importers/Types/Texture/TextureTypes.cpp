@@ -1,4 +1,3 @@
-/* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Texture/TextureTypes.h"
 #include "Engine/Compatibility.h"
@@ -6,13 +5,14 @@
 const TArray<FString>& FTextureTypes::All() {
 	static const TArray<FString> Types = {
 		TEXT("Texture2D"),
-		/* UTexture2DArray is 4.24 and up, so 4.23 has nothing to build one with */
+		
 #if !UE4_23_BELOW
 		TEXT("Texture2DArray"),
 #endif
 		TEXT("TextureCube"),
 		TEXT("VolumeTexture"),
 		TEXT("TextureRenderTarget2D"),
+		TEXT("CanvasRenderTarget2D"),
 		TEXT("TextureLightProfile"),
 	};
 
@@ -24,7 +24,7 @@ bool FTextureTypes::IsSupported(const FString& Type) {
 }
 
 bool FTextureTypes::HasPixelPayload(const FString& Type) {
-	return Type != TEXT("TextureRenderTarget2D");
+	return Type != TEXT("TextureRenderTarget2D") && Type != TEXT("CanvasRenderTarget2D");
 }
 
 const TCHAR* FTextureTypes::PixelContentType(const FString& Type, const TSharedPtr<FJsonObject>& Export) {
@@ -37,15 +37,13 @@ const TCHAR* FTextureTypes::PixelContentType(const FString& Type, const TSharedP
 
 bool FTextureTypes::RequiresRawMipData(const FString& Type, const bool bIsVectorDisplacementMap) {
 #if !PLATFORM_WINDOWS
-	// Use encoded images on platforms without the raw texture decoders.
+	
 	return false;
 #elif UE4_26_BELOW || UE5_5_BEYOND
-	/* Outside 4.27 through 5.4 the texture factory doesn't line up, so everything goes raw */
+	
 	return true;
 #else
-	/* A cube is six faces, a volume is a stack of slices and an array is a pile of them, none of
-	 * which survives being encoded down to one flat image. Light profiles are 16 bit and would
-	 * lose their curve. */
+	
 	if (Type == TEXT("Texture2DArray")
 	 || Type == TEXT("TextureCube")
 	 || Type == TEXT("VolumeTexture")
