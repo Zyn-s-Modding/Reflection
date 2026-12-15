@@ -12,7 +12,7 @@
     "Vector2MaterialInput.ConstantY": { "From": "Constant.Y" }
   },
   "Rebuilt": {
-    "SkeletalMeshSamplingRegionBuiltData": { "Fields": ["TriangleIndices", "Vertices", "BoneIndices", "AreaWeightedSampler"], "By": "each sampling region's triangles, vertices, bones and sampler, built by FSkeletalMeshSamplingInfo::BuildRegions after the mesh is imported" },
+    "SkeletalMeshSamplingRegionBuiltData": { "Fields": ["TriangleIndices", "Vertices", "BoneIndices", "AreaWeightedSampler"], "By": "each sampling region's triangles, vertices, bones and sampler, built by FSkeletalMeshSamplingInfo::BuildRegions after the mesh is imported" }
   },
   "Ignored": {
     "*": {
