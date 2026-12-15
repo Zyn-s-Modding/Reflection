@@ -1,17 +1,14 @@
-/* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Materials/MaterialImporter.h"
 #include "RenderingThread.h"
 #include "Importers/Types/Materials/MaterialStubs.h"
 
-/* Include Material.h (depends on UE Version) */
 #if (ENGINE_UE5 && ENGINE_MINOR_VERSION < 3) || ENGINE_UE4
 #include "Materials/Material.h"
 #else
 #include "MaterialDomain.h"
 #endif
 
-/* Cached expression data, and the header holding it, only exist from 4.25 on */
 #if !UE4_24_BELOW
 #include "MaterialCachedData.h"
 #endif
@@ -26,7 +23,7 @@
 #if ENGINE_UE5
 #include "Materials/MaterialAttributeDefinitionMap.h"
 #else
-/* UE4 keeps the attribute map beside the material shader code */
+
 #include "MaterialShared.h"
 #endif
 
@@ -45,11 +42,6 @@ static bool HasExpressionList(const TSharedPtr<FJsonObject>& Properties) {
 	return Expressions != nullptr && Expressions->Num() > 0;
 }
 
-/* An input that names the node feeding it and points at nothing.
- *
- * A 4.x cook can keep every expression, so the list has no holes in it, and still cut the inputs
- * loose: each one keeps the name of what fed it and drops the reference. Built from that as it
- * stands, every node is there and nothing reaches the material, which draws flat grey. */
 static bool HasUnreferencedInputs(const TSharedPtr<FJsonObject>& Properties) {
 	if (!Properties.IsValid()) return false;
 
@@ -79,13 +71,7 @@ public:
 #endif
 
 UObject* IMaterialImporter::CreateAsset(UObject* CreatedAsset) {
-	/* Reflected again over one that is already loaded.
-	 *
-	 * The factory would build the new material in the old one's memory, tearing it down underneath
-	 * every component still drawing with it. Those keep pointing at a render proxy that no longer
-	 * exists, and the next time the scene caches their draw commands it calls through it and the
-	 * editor goes down on a render worker. The material already there is rebuilt in place instead,
-	 * with the render thread caught up first and the edit bracketed the way the engine expects. */
+	
 	if (UMaterial* Existing = FindObject<UMaterial>(GetPackage(), *GetAssetName())) {
 		bReplacingLoaded = true;
 
@@ -95,7 +81,6 @@ UObject* IMaterialImporter::CreateAsset(UObject* CreatedAsset) {
 		return IImporter::CreateAsset(Existing);
 	}
 
-	/* Create Material Factory (factory automatically creates the Material) */
 	UMaterialFactoryNew* MaterialFactory = NewObject<UMaterialFactoryNew>();
 	UMaterial* Material = Cast<UMaterial>(MaterialFactory->FactoryCreateNew(UMaterial::StaticClass(), GetPackage(), *GetAssetName(), RF_Standalone | RF_Public, nullptr, GWarn));
 
@@ -105,20 +90,14 @@ UObject* IMaterialImporter::CreateAsset(UObject* CreatedAsset) {
 bool IMaterialImporter::Import() {
 	UMaterial* Material = Create<UMaterial>();
 
-	/* Clear any default expressions the engine adds */
 #if UE5_1_BEYOND
 	Material->GetExpressionCollection().Empty();
 #else
 	Material->Expressions.Empty();
 #endif
 
-	/* Reflected again over itself: the last import's nodes are still the material's subobjects
-	 * even with the list emptied. Left there, anything naming one of them by path (the cooked
-	 * expression list does) finds it and brings it back beside the new graph. */
 	if (bReplacingLoaded) {
-		/* And its pins and parameter table still name them. A pin the new graph leaves unwired
-		 * would keep pointing at a node no longer in the material, and the material editor
-		 * goes down building the graph around it. */
+		
 		for (int32 Property = 0; Property < MP_MAX; Property++) {
 			if (FExpressionInput* Input = Material->GetExpressionInputForProperty(static_cast<EMaterialProperty>(Property))) {
 				Input->Expression = nullptr;
@@ -138,22 +117,16 @@ bool IMaterialImporter::Import() {
 		}
 	}
 
-	/* Define material data from the JSON */
 	FUObjectExportContainer* ExpressionContainer = new FUObjectExportContainer();
 	TSharedPtr<FJsonObject> Props = FindMaterialData(GetAssetType(), ExpressionContainer);
 
-	/* A cooked material carries no expressions (5.x drops the list, 4.x keeps it with every entry
-	 * nulled), so either way the graph is asked of Mirror, which rebuilds it from the shaders */
 	if ((!HasExpressionList(Props) || HasNullExpressions(Props) || HasUnreferencedInputs(Props)) && Cloud::Status::IsOpened()) {
 		const FString Path = GetPackage()->GetPathName();
 		const TSharedPtr<FJsonObject> Reconstructed = Cloud::Export::GetReconstructedMaterialBlocking(Path);
 		const TArray<TSharedPtr<FJsonValue>>* ReconstructedExports = nullptr;
 
 		if (Reconstructed.IsValid() && Reconstructed->TryGetArrayField(TEXT("exports"), ReconstructedExports) && ReconstructedExports->Num() > 0) {
-			/* The rebuilt graph stands in for the whole expression list. A 4.x cook still keeps the
-			 * odd expression the runtime wanted (parameters, mostly), and left in they come through
-			 * a second time beside the rebuilt ones, unconnected. Mirror carries what they knew
-			 * (their GUIDs and groups) over to the nodes it makes for them. */
+			
 			const int Superseded = GetContainer()->RemoveExportsOfTypeStartingWith(TEXT("MaterialExpression"));
 
 			if (Superseded > 0) {
@@ -178,19 +151,16 @@ bool IMaterialImporter::Import() {
 		}
 	}
 
-	/* Whatever would be built out of a list with holes in it is not this material */
 	if (HasNullExpressions(Props)) {
 		ReportNullExpressions();
 
 		return false;
 	}
 
-	/* Map out each expression for easier access */
 	ConstructExpressions(ExpressionContainer);
 
 	const UReflectionSettings* Settings = GetSettings();
 	
-	/* If Missing Material Data */
 	if (ExpressionContainer->Num() == 0) {
 #if ENGINE_UE5
 		if (GetModdingAssetSettings().Material.Stubs) {
@@ -206,12 +176,8 @@ bool IMaterialImporter::Import() {
 #endif
 	}
 
-	/* Iterate through all the expressions, and set properties */
 	PropagateExpressions(ExpressionContainer);
 
-	/* Pins named by attribute (UE5's AttributeSetNames, which a rebuilt graph also writes) are
-	 * turned into the GUIDs this engine keys them by. A 4.x node builds a pin for every input past
-	 * the first from AttributeSetTypes, so one left empty is read past its end when the graph opens. */
 #if ENGINE_UE5
 	const UEnum* MaterialPropertyEnum = StaticEnum<EMaterialProperty>();
 #else
@@ -238,9 +204,6 @@ bool IMaterialImporter::Import() {
 		}
 	}
 
-	/* A cooked material keeps what it samples only in its cached expression data: the texture
-	 * expressions themselves come back holding nothing. Where there is one of each, the one
-	 * texture can only be the one expression's */
 	if (AssetExport->GetJsonObject().Has("CachedExpressionData")) {
 		const TSharedPtr<FJsonObject> Cached = AssetExport->GetJsonObject().GetObject("CachedExpressionData").JsonObject;
 		const TArray<TSharedPtr<FJsonValue>>* Referenced = nullptr;
@@ -290,10 +253,8 @@ bool IMaterialImporter::Import() {
 		}
 	}
 	
-	/* Connect all pins using deserializer */
 	GetObjectSerializer()->DeserializeObjectProperties(RawConnectionData, EditorOnlyData);
 
-	/* CustomizedUVs defined here */
 	const TArray<TSharedPtr<FJsonValue>>* InputsPtr;
 	
 	if (Props->TryGetArrayField(TEXT("CustomizedUVs"), InputsPtr)) {
@@ -331,12 +292,9 @@ bool IMaterialImporter::Import() {
 		EditorOnlyData->ParameterGroupData = ParameterGroupData;
 	}
 
-	/* Everything is wired by this point, which is what dropping an output needs */
 	PruneMissingMaterialAttributes(Material, EditorOnlyData);
 	RebuildFunctionCalls(Material, EditorOnlyData);
 
-	/* Handle edit changes, and add it to the content browser */
-	/* Compiled and saved once, at the end, when the graph is whole */
 	if (!OnAssetCreation(Material, true)) return false;
 
 	const TSharedPtr<FJsonObject>* ShadingModelsPtr;
@@ -348,16 +306,11 @@ bool IMaterialImporter::Import() {
 #if UE5_1_BEYOND
 			Material->GetShadingModels().SetShadingModelField(ShadingModelField);
 #else
-			/* Not to sure what to do in UE4, no function exists to override it. */
+			
 #endif
 		}
 	}
 
-	/* Deserialize any properties.
-	 *
-	 * A 4.x cooked material keeps its expression list on the material itself, nulled but for the odd
-	 * survivor. Once the graph has been rebuilt that list is the cooked one, not ours: applied here it
-	 * would put the survivors back into the material beside the rebuilt nodes. */
 	TSharedPtr<FJsonObject> AssetProperties = GetAssetData();
 
 	if (bUsedReconstruction && AssetProperties.IsValid()) {
@@ -365,23 +318,33 @@ bool IMaterialImporter::Import() {
 		AssetProperties->RemoveField(TEXT("Expressions"));
 		AssetProperties->RemoveField(TEXT("ExpressionCollection"));
 		AssetProperties->RemoveField(TEXT("EditorComments"));
+
+		/* On UE4, pin connections (FExpressionInput) live on UMaterial itself rather than on a
+		 * separate EditorOnlyData object.  The raw export carries those pins with null Expression
+		 * references, which would overwrite the connections that reconstruction just set.  Strip
+		 * every field that looks like an ExpressionInput so only scalar properties survive. */
+		TArray<FString> PinFields;
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& Field : AssetProperties->Values) {
+			if (!Field.Value.IsValid() || Field.Value->Type != EJson::Object) continue;
+			if (Field.Value->AsObject()->HasField(TEXT("Expression")))
+				PinFields.Add(Field.Key);
+		}
+		for (const FString& Pin : PinFields) AssetProperties->RemoveField(Pin);
 	}
 
 	GetObjectSerializer()->DeserializeObjectProperties(AssetProperties, Material);
 
 #if ENGINE_UE5
-	/* Update Cached Expression Data */
+	
 	if (AssetExport->GetJsonObject().Has("CachedExpressionData")) {
 		FUObjectJsonValueExport CachedExpressionData = AssetExport->GetJsonObject().GetObject("CachedExpressionData");
 
 		UMaterialAccessor* Accessor = Cast<UMaterialAccessor>(Material);
 		FMaterialCachedExpressionData* CachedData = Accessor->GetCachedExpressionDataRef();
 
-		/*GetPropertySerializer()->DeserializeStruct(FMaterialCachedExpressionData::StaticStruct(), CachedExpressionData.JsonObject.ToSharedRef(), CachedData);*/
 	}
 #endif
 	
-	/* Move Material Result Node ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 	UMaterialExpression* PositionalExpression = EditorOnlyData->BaseColor.Expression;
 	if (UMaterialExpression* MaterialAttributes = EditorOnlyData->MaterialAttributes.Expression) {
 		if (Material->bUseMaterialAttributes) {
@@ -393,8 +356,6 @@ bool IMaterialImporter::Import() {
 		PositionalExpression = EditorOnlyData->EmissiveColor.Expression;
 	}
 
-	/* Neither wired (a rebuilt graph leaves both empty where they were only defaults): whichever
-	 * wired node sits furthest right, so the result lands beside the graph and not wherever it was */
 	if (!PositionalExpression) {
 		for (int32 Property = 0; Property < MP_MAX; Property++) {
 			const FExpressionInput* Input = Material->GetExpressionInputForProperty(static_cast<EMaterialProperty>(Property));
@@ -407,10 +368,7 @@ bool IMaterialImporter::Import() {
 	}
 
 	if (bUsedReconstruction) {
-		/* Mirror lays a rebuilt graph out in columns running left from zero, and what feeds Base
-		 * Color is not always in the rightmost one: a texture read by both Base Color and a Multiply
-		 * on Specular sits a column further out. Measured from it, the result lands on top of that
-		 * column. So it goes right of the rightmost node, level with the topmost one wired to it. */
+		
 		int32 Right = MIN_int32;
 		int32 Top = MAX_int32;
 
@@ -435,16 +393,11 @@ bool IMaterialImporter::Import() {
 		Material->EditorX = PositionalExpression->MaterialExpressionEditorX + PositionalExpression->GetWidth() * 2.5;
 		Material->EditorY = PositionalExpression->MaterialExpressionEditorY;
 	}
-	/* Move Material Result Node ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
-
-	/* Cached expression data arrived in 4.25; before that ForceRecompileForRendering below is
-	 * what walks the expressions the importer just built */
+	
 #if !UE4_24_BELOW
 	Material->UpdateCachedExpressionData();
 #endif
 
-	/* A material only just made has nothing drawing with it, so there are no render states to take
-	 * down and build again. Doing it anyway walks every primitive in the editor's worlds. */
 	const uint32 UpdateOptions = bReplacingLoaded
 		? static_cast<uint32>(FMaterialUpdateContext::EOptions::Default)
 		: static_cast<uint32>(FMaterialUpdateContext::EOptions::Default & ~FMaterialUpdateContext::EOptions::RecreateRenderStates);
@@ -452,8 +405,6 @@ bool IMaterialImporter::Import() {
 	FMaterialUpdateContext MaterialUpdateContext(UpdateOptions);
 	MaterialUpdateContext.AddMaterial(Material);
 
-	/* From 5.0 PostEditChange below updates the cached expression data and caches the shaders, which
-	 * is all ForceRecompileForRendering does, so calling both compiled every material twice */
 #if !ENGINE_UE5
 	Material->ForceRecompileForRendering();
 #endif
