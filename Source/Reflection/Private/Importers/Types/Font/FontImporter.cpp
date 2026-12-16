@@ -1,4 +1,3 @@
-/* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Font/FontImporter.h"
 
@@ -7,20 +6,91 @@
 #include "Engine/EngineUtilities.h"
 
 #include "Modules/Cloud/Cloud.h"
+#include "Importers/Types/Texture/TextureImporter.h"
+#include "RenderingThread.h"
+#if UE4_25_BELOW
+#include "AssetRegistryModule.h"
+#else
+#include "Engine/Compatibility.h"
+#endif
 
-/* The typefaces a runtime font is drawn from.
- *
- * A font that keeps its faces inside itself holds them as subobjects, and those are built along
- * with the rest of it, out of the properties the export carries: a filename, a hinting mode, and
- * nothing to draw with. The typeface itself is bulk data the cook keeps beside the package, and
- * only the Cloud can hand it over.
- *
- * Asked for under the font's own path, because a face inside a font has no path of its own. What
- * comes back is the whole package's, and a font holding more than one face gets the same bytes for
- * each: the Cloud answers with the first face it finds and there is nothing in the export saying
- * which of them it was. Rare enough to be worth having the common case work. */
+static void Discard(UObject* Object) {
+	if (Object == nullptr) return;
+
+	FAssetRegistryModule::AssetDeleted(Object);
+	Object->RemoveFromRoot();
+	Object->ClearFlags(RF_Standalone | RF_Public);
+	Object->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional | REN_ForceNoResetLoaders);
+	Object->MarkPendingKill();
+}
+
+void IFontImporter::FillPages(UFont* Font) const {
+	UPackage* Package = Font->GetOutermost();
+	TArray<int32> Empty;
+
+	for (int32 At = 0; At < Font->Textures.Num(); At++) {
+		UTexture2D* Page = Font->Textures[At];
+
+		if (Page != nullptr && Page->GetOuter() == Font && !Page->Source.IsValid()) Empty.Add(At);
+	}
+
+	if (Empty.Num() == 0) return;
+
+	FString FetchPath = Package->GetPathName();
+	FRRedirects::Reverse(FetchPath);
+
+	const TSharedPtr<FJsonObject> Response = Cloud::Export::GetRawBlocking(FetchPath);
+	int32 Filled = 0;
+
+	for (const int32 At : Empty) {
+		UTexture2D* Page = Font->Textures[At];
+		const FName PageName = Page->GetFName();
+
+		if (UObject* Stray = FindObjectFast<UObject>(Package, PageName)) Discard(Stray);
+
+		UTexture* Built = nullptr;
+
+		if (!FTextureImport::FromResponse(Response, Package->GetPathName() + TEXT(".") + PageName.ToString(), FetchPath, Built) || Cast<UTexture2D>(Built) == nullptr) continue;
+
+		FlushRenderingCommands();
+
+		Page->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional | REN_ForceNoResetLoaders);
+		Page->ClearFlags(RF_Standalone | RF_Public);
+
+		UTexture2D* Inside = DuplicateObject<UTexture2D>(Cast<UTexture2D>(Built), Font, PageName);
+		Inside->ClearFlags(RF_Standalone);
+		Inside->PostEditChange();
+
+		Font->Textures[At] = Inside;
+		Discard(Built);
+		Page->MarkPendingKill();
+
+		Filled++;
+	}
+
+	if (Filled > 0) {
+		Font->PostEditChange();
+		Font->MarkPackageDirty();
+	}
+
+	if (Filled < Empty.Num()) {
+		FImportIssues::Report(
+			EImportIssue::Data,
+			TEXT("The font's pages have no pixels"),
+			FString::Printf(TEXT("'%s' holds %d texture page(s) and %d of them couldn't be filled, so text drawn with it shows nothing there."),
+				*GetAssetName(), Empty.Num(), Empty.Num() - Filled)
+		);
+	}
+}
+
 void IFontImporter::Repair(UObject* Asset) const {
 	UFont* Font = Cast<UFont>(Asset);
+
+	if (Font != nullptr && Font->FontCacheType == EFontCacheType::Offline) {
+		FillPages(Font);
+
+		return;
+	}
 
 	if (Font == nullptr || Font->FontCacheType != EFontCacheType::Runtime) return;
 
@@ -29,7 +99,6 @@ void IFontImporter::Repair(UObject* Asset) const {
 	for (const FTypefaceEntry& Entry : Font->CompositeFont.DefaultTypeface.Fonts) {
 		UFontFace* Face = const_cast<UFontFace*>(Cast<UFontFace>(Entry.Font.GetFontFaceAsset()));
 
-		/* Already holding one, which is a face that came in as an asset of its own */
 		if (Face == nullptr || Face->GetFontFaceData()->HasData()) continue;
 
 		Wanting.AddUnique(Face);
@@ -37,8 +106,6 @@ void IFontImporter::Repair(UObject* Asset) const {
 
 	if (Wanting.Num() == 0) return;
 
-	/* Read as a value rather than off the export itself, which is only handed out to something
-	 * that might write to it, and this only reads */
 	const FUObjectJsonValueExport Export = GetAssetAsValue();
 
 	FString FetchPath = Export.Has(TEXT("Package")) ? Export.GetString(TEXT("Package")) : FString();
@@ -69,8 +136,7 @@ void IFontImporter::Repair(UObject* Asset) const {
 	}
 
 	for (UFontFace* Face : Wanting) {
-		/* The same call the engine's own font importer makes, so the face ends up holding its
-		 * typeface the way one built in the editor would */
+		
 		Face->InitializeFromBulkData(Face->SourceFilename, Face->Hinting, Typeface.GetData(), Typeface.Num());
 
 		Face->PostEditChange();
@@ -80,8 +146,6 @@ void IFontImporter::Repair(UObject* Asset) const {
 		*GetAssetName(), Wanting.Num(), Typeface.Num());
 }
 
-/* Worth saying which of the two it is, since an offline font that arrived without its texture pages
- * and a runtime font that arrived without its faces both draw nothing and look alike */
 void IFontImporter::Validate(UObject* Asset) const {
 	const UFont* Font = Cast<UFont>(Asset);
 	if (Font == nullptr) return;
