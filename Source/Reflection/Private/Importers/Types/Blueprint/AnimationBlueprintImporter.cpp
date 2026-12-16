@@ -1,11 +1,10 @@
-/* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Blueprint/AnimationBlueprintImporter.h"
 #include "Importers/Types/Blueprint/GraphLayout.h"
 #include "Importers/Types/Blueprint/BlueprintCompile.h"
 #include "AnimGraphNode_BlendListByInt.h"
 #include "AnimGraphNode_TwoWayBlend.h"
-/* 4.23 is where a node driving something of its own grew a base of its own */
+
 #if !UE4_22_BELOW
 #include "AnimGraphNode_CustomProperty.h"
 #endif
@@ -17,7 +16,7 @@
 #include "K2Node_VariableGet.h"
 #include "K2Node_BreakStruct.h"
 #include "EdGraphSchema_K2.h"
-/* Renamed from the sub input node in 4.24 */
+
 #if UE4_23_BELOW
 #include "AnimGraphNode_SubInput.h"
 #else
@@ -78,11 +77,6 @@ int32 IAnimationBlueprintImporter::ConstructBlendOptions() {
 
 			if (Layer == nullptr || Layer->GetName() != Named) continue;
 
-			/* Said over the graph rather than field by field.
-			 *
-			 * How a layer blends is a property of the graph like any other, so it is read back the way
-			 * every other property is. Set by hand instead, it would carry only the fields somebody
-			 * here thought of, and a profile would have to be looked up all over again. */
 			const TSharedPtr<FJsonObject> Says = MakeShared<FJsonObject>();
 
 			Says->SetObjectField(TEXT("BlendOptions"), Entry.GetObject(TEXT("Value")).JsonObject);
@@ -99,9 +93,7 @@ int32 IAnimationBlueprintImporter::ConstructBlendOptions() {
 }
 
 #if !ENGINE_UE5
-/* 4.22 is where an anim blueprint learned to name its parent and a class to answer which node a
- * property index is. Before it the parent is the blueprint behind the parent class, and the node is
- * looked up the other way round, from the map of nodes to their indices, up the class chain. */
+
 namespace {
 	UAnimBlueprint* ParentAnimBlueprintOf(const UAnimBlueprint* AnimBlueprint) {
 		return AnimBlueprint != nullptr && AnimBlueprint->ParentClass != nullptr ? Cast<UAnimBlueprint>(UBlueprint::GetBlueprintFromClass(AnimBlueprint->ParentClass)) : nullptr;
@@ -126,8 +118,6 @@ namespace {
 }
 #endif
 
-/* Whether a node runs another graph or a layer of one, and so grows its pose pins from it. Both
- * came in 4.24, as the renamed sub instance node. */
 static bool IsLinkedAnimGraphNode(const UEdGraphNode* Node) {
 #if UE4_23_BELOW
 	return false;
@@ -141,9 +131,6 @@ int32 IAnimationBlueprintImporter::ConstructParentAssetOverrides() {
 
 	if (Class == nullptr || !RootAnimNodeProperties.IsValid()) return 0;
 
-	/* Every node of every class up the chain, which for a blueprint built on another is the parent's
-	 * graph entire. The engine numbers them backwards against this array, and the id of each is kept
-	 * only where it was compiled, so the parent has to have been built in this session. */
 	const TArray<FStructProperty*>& Properties = Class->GetAnimNodeProperties();
 
 	if (Properties.Num() == 0) return 0;
@@ -157,9 +144,6 @@ int32 IAnimationBlueprintImporter::ConstructParentAssetOverrides() {
 		if (Parent != nullptr) {
 			UAnimBlueprintGeneratedClass* Built = Cast<UAnimBlueprintGeneratedClass>(Parent->GeneratedClass);
 
-			/* Loaded off disk the parent knows which node each of its properties is, and not the other
-			 * way round: what says so is written while it compiles and never saved. So it is built once
-			 * here, which is what the editor does anyway the moment anybody opens the child. */
 #if UE4_21_BELOW
 			if (Built == nullptr || NodePropertyCountOf(Built) == 0) {
 #else
@@ -170,7 +154,6 @@ int32 IAnimationBlueprintImporter::ConstructParentAssetOverrides() {
 		}
 	}
 
-	/* Where each of them sits, by the name the class gave it */
 	TMap<FString, int32> Where;
 
 	for (int32 At = 0; At < Properties.Num(); ++At) {
@@ -200,9 +183,6 @@ int32 IAnimationBlueprintImporter::ConstructParentAssetOverrides() {
 
 		const FStructProperty* Held = Properties[Properties.Num() - 1 - *At];
 
-		/* Whichever of the node's own properties holds what it plays, asked of the node rather than
-		 * named here: a sequence player keeps a sequence, a pose node a pose asset, a blend space a
-		 * blend space, and each under a name of its own */
 		FObjectPropertyBase* Plays = nullptr;
 
 		for (TFieldIterator<FObjectPropertyBase> It(Held->Struct); It; ++It) {
@@ -235,8 +215,6 @@ int32 IAnimationBlueprintImporter::ConstructParentAssetOverrides() {
 			continue;
 		}
 
-		/* Read the way any property is read, so a reference that moved is followed and one the build
-		 * hasn't got comes back as nothing rather than as a path */
 		void* Into = FMemory::Malloc(Plays->GetSize(), Plays->GetMinAlignment());
 
 		Plays->InitializeValue(Into);
@@ -256,8 +234,6 @@ int32 IAnimationBlueprintImporter::ConstructParentAssetOverrides() {
 
 	AnimBlueprint->ParentAssetOverrides = Overrides;
 
-	/* The class is built from the parent's every time, and these are put back over it afterwards, so
-	 * it only holds them once it has been built again */
 	CompileBlueprintGuarded(AnimBlueprint, EBlueprintCompileOptions::SkipGarbageCollection);
 
 	return Overrides.Num();
@@ -266,9 +242,6 @@ int32 IAnimationBlueprintImporter::ConstructParentAssetOverrides() {
 bool IAnimationBlueprintImporter::Import() {
 	AnimBlueprint = GetSelectedAsset<UAnimBlueprint>(true);
 
-	/* Nothing selected in the content browser doesn't mean anything is there, reflecting the same animation
-	 * blueprint a second time lands on an asset that already exists, and FKismetEditorUtilities::CreateBlueprint
-	 * asserts outright when any blueprint of that name is already in the package. */
 	if (!AnimBlueprint && GetPackage()) {
 		UBlueprint* ExistingBlueprint = FindObject<UBlueprint>(GetPackage(), *GetAssetName());
 		if (!ExistingBlueprint) ExistingBlueprint = LoadObjectByPath<UBlueprint>(GetPackage()->GetName() + TEXT(".") + GetAssetName());
@@ -276,8 +249,6 @@ bool IAnimationBlueprintImporter::Import() {
 		if (ExistingBlueprint) {
 			AnimBlueprint = Cast<UAnimBlueprint>(ExistingBlueprint);
 
-			/* Something of that name is there but isn't an animation blueprint, so it can neither be reused nor
-			 * created over. Bail rather than let the assert take the editor down. */
 			if (!AnimBlueprint) {
 				FImportIssues::Report(
 					EImportIssue::Failed,
@@ -291,7 +262,7 @@ bool IAnimationBlueprintImporter::Import() {
 	}
 
 	if (!AnimBlueprint) {
-		/* Where it says it comes from, asked for the way everything else asks. */
+		
 		TSharedPtr<FJsonObject> Comes = GetSuperStructJsonObject(GetAssetData());
 
 		if (!Comes.IsValid()) {
@@ -300,9 +271,6 @@ bool IAnimationBlueprintImporter::Import() {
 
 		UClass* ParentClass = Comes.IsValid() ? LoadClass(Comes) : nullptr;
 
-		/* An animation blueprint is built on the class it was written against, and a build without
-		 * that class has nothing to build it on. Making one anyway is asked of the engine, which
-		 * takes the parent apart without checking it is there. */
 		if (!ClassIsFormed(ParentClass) || !ParentClass->IsChildOf<UAnimInstance>()) {
 			FImportIssues::Report(
 				EImportIssue::MissingClass,
@@ -324,15 +292,11 @@ bool IAnimationBlueprintImporter::Import() {
 	RootAnimNodeProperties = RootAnimNodeDefaults->GetObjectField(TEXT("Properties"));
 	if (!RootAnimNodeProperties.IsValid()) return false;
 
-	/* The variables the blueprint declares have to exist before the class default object below can
-	 * put anything in them. ChildProperties holds them alongside the anim graph node state, which
-	 * FBlueprintVariables filters out. */
 	if (FBlueprintVariables::Construct(AnimBlueprint, FBlueprintVariables::GetDeclared(GetAssetExport(), GetContainer()), GetContainer()) > 0) {
-		/* The properties only appear on the generated class once it recompiles */
+		
 		CompileBlueprintGuarded(AnimBlueprint, EBlueprintCompileOptions::SkipGarbageCollection);
 	}
 
-	/* UClass::GetDefaultObject only became const later on */
 #if UE4_24_BELOW
 	UBlueprintGeneratedClass* GeneratedClass = Cast<UBlueprintGeneratedClass>(AnimBlueprint->GeneratedClass);
 #else
@@ -350,18 +314,14 @@ bool IAnimationBlueprintImporter::Import() {
 		"RootAnimNodeIndex",
 		"UberGraphFunction",
 		"UberGraphFramePointerProperty",
-		"SuperStruct"
+		"SuperStruct",
+		"NumReplicatedProperties"
 	}), AnimBlueprint);
 
-	/* Newer Unreal Engine versions use CopyRecords and SerializedSparseClassData */
 	if (RootAnimNodeDefaults->HasField(TEXT("SerializedSparseClassData"))) {
 		SerializedSparseClassData = RootAnimNodeDefaults->GetObjectField(TEXT("SerializedSparseClassData"));
 	}
 
-	/* 4.26 cooks the same property access copies, kept on the class itself rather than in sparse
-	 * class data: the library is PropertyAccessLibrary (one copy batch, not an array of them) and
-	 * each node's copies are an entry of EvaluateGraphExposedInputs naming its node by field path.
-	 * Put into the shape the 5.x data comes in, so the bindings are read back the one way. */
 	if (!SerializedSparseClassData.IsValid()) {
 		const TSharedPtr<FJsonObject>* Library = nullptr;
 		const TArray<TSharedPtr<FJsonValue>>* Handlers = nullptr;
@@ -406,11 +366,6 @@ bool IAnimationBlueprintImporter::Import() {
 		}
 	}
 
-	/* Kept here, before what the class carries is filtered down to its nodes.
-	 *
-	 * The folded values that change at run time are kept in one of the class's own properties
-	 * rather than on any node, so the filter takes it out along with everything else that is not a
-	 * node and it is the only place the far end of a hand-over can be looked up. */
 	{
 		const TSharedPtr<FJsonObject>* Held = nullptr;
 		if (RootAnimNodeProperties->TryGetObjectField(TEXT("__AnimBlueprintMutables"), Held)) {
@@ -418,18 +373,15 @@ bool IAnimationBlueprintImporter::Import() {
 		}
 	}
 
-	/* Array of sync group names cached to use at later points of importing */
 	if (GetAssetData()->HasField(TEXT("SyncGroupNames"))) {
 		for (const auto& SyncGroupNameValue : GetAssetData()->GetArrayField(TEXT("SyncGroupNames"))) {
 			SyncGroupNames.Add(SyncGroupNameValue->AsString());
 		}
 	}
 
-	/* Filter AnimNodeProperties ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 	FilterAnimGraphNodeProperties(RootAnimNodeProperties);
 	ProcessEvaluateGraphExposedInputs(RootAnimNodeProperties);
 
-	/* Parse LinkIDs to proper Node IDs ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 	for (const auto& Pair : RootAnimNodeProperties->Values) {
 		NodesKeys.Add(JsonKeyToString(Pair.Key));
 	}
@@ -437,10 +389,6 @@ bool IAnimationBlueprintImporter::Import() {
 	ReversedNodesKeys = NodesKeys;
 	Algo::Reverse(ReversedNodesKeys);
 
-	/* Said before anything is read off a node, since a folded value is read like any other once it
-	 * is back where it belongs */
-	/* Read again from nothing, the same as the rest: these hold nodes made for this run, and a node
-	 * from the run before is one the editor has already cleared away */
 	AnimNodeContainers.Empty();
 	Borrowed.Empty();
 
@@ -457,7 +405,6 @@ bool IAnimationBlueprintImporter::Import() {
 		RootAnimNodeProperties->Values[StringToJsonKey(Key)] = NodeValue;
 	}
 
-	/* Sets "State" and "Machine" for each state result */
 	if (GetAssetData()->HasField(TEXT("BakedStateMachines"))) {
 		BakedStateMachines = GetAssetData()->GetArrayField(TEXT("BakedStateMachines"));
     
@@ -466,7 +413,6 @@ bool IAnimationBlueprintImporter::Import() {
 			const TArray<TSharedPtr<FJsonValue>> States = MachineObject->GetArrayField(TEXT("States"));
 			const FString MachineName = MachineObject->GetStringField(TEXT("MachineName"));
         
-			/* Loop through each state */
 			for (const TSharedPtr<FJsonValue>& StateValue : States) {
 				const TSharedPtr<FJsonObject> StateObject = StateValue->AsObject();
 				const int32 StateRootNodeIndex = StateObject->GetIntegerField(TEXT("StateRootNodeIndex"));
@@ -481,7 +427,6 @@ bool IAnimationBlueprintImporter::Import() {
 		}
 	}
 
-	/* Separate main graph nodes (without "State" and "Machine") into RootGraphAnimProperties ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 	const TSharedPtr<FJsonObject> RootGraphAnimProperties = MakeShared<FJsonObject>(); {
 		for (const FString& Key : NodesKeys) {
 			const TSharedPtr<FJsonValue> NodeValue = RootAnimNodeProperties->Values.FindChecked(StringToJsonKey(Key));
@@ -496,10 +441,6 @@ bool IAnimationBlueprintImporter::Import() {
 		}
 	}
 
-	/* The interfaces first, since a layer is laid out into the graph an interface brings with it.
-	 *
-	 * Said here rather than with the rest of what a blueprint carries, because that is said after the
-	 * animation graph is built and the layers have nowhere to go by then. */
 	Blueprint = AnimBlueprint;
 
 	{
@@ -509,19 +450,8 @@ bool IAnimationBlueprintImporter::Import() {
 		}
 	}
 
-	/* Which graph each of them belongs to.
-	 *
-	 * A layer is a graph of its own with its own output pose, and the class writes the nodes of
-	 * every graph into one list. Read as one graph they all land in the main one, which then has an
-	 * output pose for each layer and will not compile: the editor says it expected one root and
-	 * found two.
-	 *
-	 * Nothing on a node says which graph it is in. What does say is where each graph's own things
-	 * are: a pose a layer takes in names the graph it is for, and the class lists the cached poses
-	 * and the asset players of each graph by name. Those are the ones that are known, and the rest
-	 * of a graph is whatever its output pose is built from. */
 	TMap<FString, FString> Belongs; {
-		/* A pose taken in says the graph it is taken into */
+		
 		for (const FString& Key : NodesKeys) {
 			const TSharedPtr<FJsonValue> NodeValue = RootAnimNodeProperties->Values.FindChecked(StringToJsonKey(Key));
 
@@ -530,20 +460,13 @@ bool IAnimationBlueprintImporter::Import() {
 			FString Named;
 
 			if (NodeValue->AsObject()->TryGetStringField(TEXT("Graph"), Named) && !Named.IsEmpty()) {
-				/* The animation graph's own input pose names the animation graph, which is not a layer.
-				 *
-				 * A post process blueprint takes the mesh's pose in through an input pose in its
-				 * animation graph, and the cook writes that graph's name on it like a layer's input.
-				 * Taken as a layer, it is laid out on its own into the animation graph, which is
-				 * emptied first: everything the graph had already been given is thrown away, and the
-				 * blueprint is left with an output pose wired to nothing, which plays the bind pose. */
+				
 				if (Named == UEdGraphSchema_K2::GN_AnimGraph.ToString()) Named = FString();
 
 				Belongs.Add(Key, Named);
 			}
 		}
 
-		/* And the class says which nodes of each graph it had to remember */
 		const FUObjectJsonValueExport Data = GetAssetDataAsValue();
 
 		for (const TCHAR* Field : { TEXT("OrderedSavedPoseIndicesMap"), TEXT("GraphAssetPlayerInformation") }) {
@@ -552,17 +475,6 @@ bool IAnimationBlueprintImporter::Import() {
 			for (const FUObjectJsonValueExport& Entry : Data.GetArray(Field)) {
 				if (!Entry.Has(TEXT("Key")) || !Entry.Has(TEXT("Value"))) continue;
 
-				/* The animation graph itself is not a layer, whatever it is listed as.
-				 *
-				 * The class lists what each of its graphs had to remember, and the animation graph
-				 * is one of those graphs listed by name alongside the layers. Taken as a layer
-				 * it is laid out twice: once as the graph everything unclaimed belongs to, and
-				 * again as a layer of its own into the very same graph, which is emptied first.
-				 *
-				 * So the second pass throws away the first, and what survives is whichever handful
-				 * of nodes the class happened to name the rest of the graph, and every node that
-				 * read one of them, gone. An asset whose animation graph remembers nothing never
-				 * showed it, because there was no name to be listed under. */
 				FString Named = Entry.GetString(TEXT("Key"));
 
 				if (Named == UEdGraphSchema_K2::GN_AnimGraph.ToString()) Named = FString();
@@ -572,7 +484,6 @@ bool IAnimationBlueprintImporter::Import() {
 				for (const TCHAR* Listed : { TEXT("OrderedSavedPoseNodeIndices"), TEXT("PlayerNodeIndices") }) {
 					if (!Held.Has(Listed)) continue;
 
-					/* Plain numbers rather than things, so they are read off the array itself */
 					const TArray<TSharedPtr<FJsonValue>>* Listing = nullptr;
 
 					if (!Held.JsonObject.IsValid() || !Held.JsonObject->TryGetArrayField(Listed, Listing)) continue;
@@ -587,22 +498,10 @@ bool IAnimationBlueprintImporter::Import() {
 		}
 	}
 
-	/* Borrowing a cached pose is not being built from it.
-	 *
-	 * Every other link says a pin is fed by a node, and both ends sit in the one graph. A cached
-	 * pose is the exception: one graph saves it, any graph may borrow it, and a borrower does not
-	 * hold what it borrows. Counted as a feed, a graph that borrows a pose is built out of the
-	 * graph that saved it and drags that graph's nodes across with it.
-	 *
-	 * Left out, the node that saved the pose is fed by nothing, which makes it the head of what it
-	 * saved, so the state machine or whatever else was cached behind it is claimed along with it by
-	 * the graph the class says saved it. */
 	auto Borrows = [](const FString& Property) {
 		return Property == TEXT("LinkToCachingNode");
 	};
 
-	/* Everything an output pose is built from is in the graph that output pose belongs to. Walked
-	 * from the node rather than to it, since a link says what feeds a pin. */
 	TFunction<void(const FString&, TSet<FString>&)> Gather = [&](const FString& Key, TSet<FString>& Into) {
 		if (Into.Contains(Key) || !RootGraphAnimProperties->HasField(Key)) return;
 
@@ -615,11 +514,10 @@ bool IAnimationBlueprintImporter::Import() {
 		}
 	};
 
-	/* What each graph is made of, by the name it goes under */
 	TMap<FString, TSharedPtr<FJsonObject>> Made;
 
 	{
-		/* An output pose is a node nothing else is built from */
+		
 		TSet<FString> Fed;
 
 		for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : RootGraphAnimProperties->Values) {
@@ -630,16 +528,6 @@ bool IAnimationBlueprintImporter::Import() {
 			}
 		}
 
-		/* Which graph has each node, once each.
-		 *
-		 * A node can be reached from more than one output pose a cached pose is saved by one
-		 * graph and borrowed by the rest, which is the whole point of one so the graphs a node
-		 * is reached from are not the graph it is in. Put in each of them it is made once per
-		 * graph, and every copy after the first is a node with no properties, no name and nothing
-		 * wired to it, sitting in a graph it was never part of.
-		 *
-		 * So each is claimed once. What the class says outright is claimed first and settles it;
-		 * everything else falls to whichever output pose reaches it, and to only one of them. */
 		TMap<FString, FString> Claimed = Belongs;
 
 		for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : RootGraphAnimProperties->Values) {
@@ -650,7 +538,6 @@ bool IAnimationBlueprintImporter::Import() {
 			TSet<FString> Owned;
 			Gather(Key, Owned);
 
-			/* Which graph it is, said by whichever of its own things is known */
 			FString Named;
 
 			for (const FString& Held : Owned) {
@@ -661,15 +548,6 @@ bool IAnimationBlueprintImporter::Import() {
 				}
 			}
 
-			/* Or, failing that, by the pose it borrows.
-			 *
-			 * A graph the class names nothing in is a graph of nodes that are none of the class's
-			 * business: no asset player to be listed against a layer, no pose taken in to name the
-			 * layer it is taken into, nothing cached. What such a graph does have is what it reads,
-			 * and a cached pose is named so the graph that saved the pose is the one to go by.
-			 *
-			 * Only for the name. Which graph these nodes are in is still their own question, and
-			 * borrowing a pose does not put the borrower in the graph that saved it. */
 			if (Named.IsEmpty()) {
 				for (const FString& Held : Owned) {
 					for (const TPair<FString, FString>& Link : FindLinkIDs(MakeShared<FJsonValueObject>(RootGraphAnimProperties->GetObjectField(Held)), Held)) {
@@ -702,15 +580,6 @@ bool IAnimationBlueprintImporter::Import() {
 		}
 	}
 
-	/* One output pose to a graph, and never none.
-	 *
-	 * The class writes every graph's nodes into one list and says nothing on a node about which
-	 * graph it belongs to, so a graph put back from it can come out with two output poses or with
-	 * none. Neither is something the engine reports: it asserts, in the compiler and again when it
-	 * lays an interface graph out, and takes the editor with it.
-	 *
-	 * Whichever one something was actually built into is the one kept, since an output pose with
-	 * nothing feeding it answers nothing. */
 	const auto SettleOutputPose = [](UEdGraph* Graph) {
 		if (Graph == nullptr || Graph->GetSchema() == nullptr) return;
 
@@ -746,27 +615,13 @@ bool IAnimationBlueprintImporter::Import() {
 		}
 	};
 
-	/* A blueprint built on another animation blueprint has no graph of its own.
-	 *
-	 * The parent's graph is the one that runs, and the compiler never looks at a child's: what the
-	 * child says is which of the parent's nodes plays something else, and that is kept as a list
-	 * against the parent's node ids rather than drawn anywhere.
-	 *
-	 * So the handful of nodes the cook wrote onto the class are not a graph to lay out. Laid out
-	 * they become a graph nothing reads, with an output pose fed by one node out of the parent's
-	 * seventy, and the asset they were there to say is said nowhere the next compile would keep. */
 	if (UAnimBlueprint::FindRootAnimBlueprint(AnimBlueprint) != nullptr) {
-		/* One an earlier run drew, which is the same graph nothing reads */
+		
 		if (UEdGraph* Drawn = FindAnimGraph(AnimBlueprint)) {
 			Drawn->bAllowDeletion = true;
 
 			FBlueprintEditorUtils::RemoveGraph(AnimBlueprint, Drawn, EGraphRemoveFlags::None);
 
-			/* Built again before anything is read off the class.
-			 *
-			 * A node that was in that graph is a property of the class under the same name as the
-			 * parent's node it stood for, so until the class is made again the parent's nodes are
-			 * one short of where the class says they are, and each is looked up as its neighbour. */
 			CompileBlueprintGuarded(AnimBlueprint, EBlueprintCompileOptions::SkipGarbageCollection);
 
 			UE_LOG(LogReflection, Display, TEXT("\"%s\" is built on another animation blueprint, so the graph it had been given was taken back out"), *GetAssetName());
@@ -797,14 +652,6 @@ bool IAnimationBlueprintImporter::Import() {
 
 	UEdGraph* AnimGraph = FindAnimGraph(AnimBlueprint);
 
-	/* Made where the blueprint hasn't got one.
-	 *
-	 * Every animation blueprint has an animation graph except an interface, which says what its
-	 * layers take and hand back and draws none of them. One made against a parent that already had
-	 * an animation graph is given none of its own, and then there is nowhere to lay its nodes out.
-	 *
-	 * Made the way the engine makes one for a blueprint that turns out to want it, and kept from
-	 * being deleted the same way, since a blueprint without it is not one. */
 	if (AnimGraph == nullptr && AnimBlueprint->BlueprintType != BPTYPE_Interface) {
 		AnimGraph = FBlueprintEditorUtils::CreateNewGraph(AnimBlueprint, UEdGraphSchema_K2::GN_AnimGraph, UAnimationGraph::StaticClass(), UAnimationGraphSchema::StaticClass());
 
@@ -821,7 +668,6 @@ bool IAnimationBlueprintImporter::Import() {
 		AnimGraph->SubGraphs.Empty();
 	}
 
-	/* Anything no graph claimed is the animation graph's own */
 	{
 		const TSharedPtr<FJsonObject>* Main = Made.Find(FString());
 		if (Main != nullptr && Main->IsValid()) {
@@ -833,7 +679,6 @@ bool IAnimationBlueprintImporter::Import() {
 
 	SettleOutputPose(AnimGraph);
 
-	/* And each layer into the graph the interface brought in for it */
 	TArray<UEdGraph*> Graphs;
 	AnimBlueprint->GetAllGraphs(Graphs);
 
@@ -862,7 +707,6 @@ bool IAnimationBlueprintImporter::Import() {
 
 		Layer->SubGraphs.Empty();
 
-		/* What the graph came with, so a node the interface already drew is not drawn again */
 		FString Had;
 
 		for (const UEdGraphNode* Node : Layer->Nodes) {
@@ -884,26 +728,15 @@ bool IAnimationBlueprintImporter::Import() {
 			*One.Key, Had.IsEmpty() ? TEXT("nothing") : *Had, *Adding);
 	}
 
-	/* Now that there is every graph to look in */
 	SettleLayerPoses();
 	SettleCachedPoses();
 
-	/* And the rest of it, which is a blueprint's whatever else it is. The anim graph above is the
-	 * one part an animation blueprint keeps differently; its events were cooked to bytecode the
-	 * same as any other blueprint's, and were being left in it. */
 	Blueprint = AnimBlueprint;
 
 	ConstructBody();
 
-	/* After the body, since that is what brings the calls in, and after every graph, since what a
-	 * getter reads is a node or state somewhere in them */
 	SettleAnimGetters();
 
-	/* How a layer blends when it is put on and taken off, which somebody set on the graph itself.
-	 *
-	 * Said after the rest, since the graphs it is said over are the ones an interface brought in.
-	 * The cook only keeps it where it was changed from what a graph starts with, so a graph with
-	 * nothing said about it is one nobody touched. */
 	{
 		const int32 Blended = ConstructBlendOptions();
 		if (Blended > 0) {
@@ -911,18 +744,12 @@ bool IAnimationBlueprintImporter::Import() {
 		}
 	}
 
-	/* Opened on whatever mesh the folder keeps, since the cook drops what it was previewed on */
 	FPreviewMesh::FromFolder(AnimBlueprint, AnimBlueprint->TargetSkeleton);
 
-	/* Built as far as it goes. Whatever the compiler would still not take is mended or taken out, so
-	 * the class keeps everything else it does rather than being left with empty functions. */
 	RepairBlueprintCompile(AnimBlueprint);
 
-	/* And laid out again at the sizes the nodes finally came out at */
 	RelayoutBlueprintGraphs(AnimBlueprint);
 
-	/* The same half built class the ordinary blueprint importer guards against, which an animation
-	 * blueprint reaches by its own road */
 	if (!IsBlueprintClassBuilt(AnimBlueprint)) {
 		UE_LOG(LogReflection, Error, TEXT("\"%s\" has no class to hand over, so nothing was written for it"), *GetAssetName());
 
@@ -936,9 +763,7 @@ UAnimBlueprint* IAnimationBlueprintImporter::CreateAnimBlueprint(UClass* ParentC
 	const EBlueprintType BlueprintType = GetBlueprintTypeSaid(GetAssetData(), ParentClass);
 
 	if (UBlueprint* Made = CreateBlueprintGuarded(ParentClass, GetPackage(), FName(*GetAssetName()), BlueprintType, UAnimBlueprint::StaticClass(), UAnimBlueprintGeneratedClass::StaticClass())) {
-		/* A layer interface cooked without a skeleton is a template, the way UAnimBlueprintFactory
-		 * makes one: otherwise it is refused at compile for having no skeleton, and a layer node
-		 * that runs one of its layers finds no signature to make its pose pins from. */
+		
 		{
 			UAnimBlueprint* Animation = Cast<UAnimBlueprint>(Made);
 #if ENGINE_UE5
@@ -948,9 +773,6 @@ UAnimBlueprint* IAnimationBlueprintImporter::CreateAnimBlueprint(UClass* ParentC
 #endif
 		}
 
-		/* Said of the base, which only takes what was made. An animation blueprint is made here,
-		 * where the blueprint importer's own makes one from nothing, and asking for that would put
-		 * a second blueprint over the one just created. */
 		return Cast<UAnimBlueprint>(IImporter::CreateAsset(Made));
 	}
 
@@ -962,7 +784,6 @@ void IAnimationBlueprintImporter::ReadFolded(const TSharedPtr<FJsonObject>& Node
 
 	const FUObjectJsonValueExport Data = GetAssetDataAsValue();
 
-	/* Which kind of node each key is, which a binding is checked against before it is kept */
 	const auto ReadKinds = [this, &Keys]() {
 		for (const FString& Key : Keys) {
 			FString NodeType, Rest;
@@ -989,9 +810,6 @@ void IAnimationBlueprintImporter::ReadFolded(const TSharedPtr<FJsonObject>& Node
 		}
 	};
 
-	/* A cook from before 5.0 folds nothing: every node keeps its own values. There is nothing to
-	 * read back into them, but the kinds are still needed by the bindings, which 4.26 already
-	 * cooks as property access copies. */
 	if (!Data.Has(TEXT("AnimNodeData")) || !Data.Has(TEXT("NodeTypeMap"))) {
 		Kinds.Empty();
 		ReadKinds();
@@ -999,12 +817,6 @@ void IAnimationBlueprintImporter::ReadFolded(const TSharedPtr<FJsonObject>& Node
 		return;
 	}
 
-	/* Read again from nothing, since this says what one class is.
-	 *
-	 * A slot is a place in these, so what they say is only true while they hold that class and
-	 * nothing else. Added to rather than replaced, a second read puts every slot in a second time
-	 * and each name ends up pointing at its later copy: every hand-over then lands as many places
-	 * along as the class has slots, which is no property of the node at all. */
 	Constants.Empty();
 	Mutables.Empty();
 	MutableAt.Empty();
@@ -1012,29 +824,15 @@ void IAnimationBlueprintImporter::ReadFolded(const TSharedPtr<FJsonObject>& Node
 	Folded.Empty();
 	Kinds.Empty();
 
-	/* What the class kept the folded values in, in the order they are numbered.
-	 *
-	 * A node property the compiler found to be the same everywhere is not written on the node at
-	 * all: it is put once into the class's constants and the node keeps an index into them. Two
-	 * nodes playing the same sequence share the one entry, and a value that never changes at run
-	 * time which is most of what somebody typed into a pin is folded this way.
-	 *
-	 * So a node read straight off the class has no sequence, no blend space and no name: those are
-	 * not missing from the asset, they are one level further in. */
 	if (SerializedSparseClassData.IsValid()) {
 		for (const TPair<FString, TSharedPtr<FJsonValue>>& One : SerializedSparseClassData->Values) {
 			Constants.Add(One.Value);
 		}
 	}
 
-	/* And what it keeps the ones that do change in, which are read the same way and are also where
-	 * anything handed to a node from outside is put */
 	if (AnimMutables.IsValid()) {
 		for (const TPair<FString, TSharedPtr<FJsonValue>>& One : AnimMutables->Values) {
-			/* Under the name the copy would use for it.
-			 *
-			 * The same property is written out as "FloatProperty" by one exporter and as
-			 * "__FloatProperty" by another, and a hand-over names it the first way either way. */
+			
 			FString Named = JsonKeyToString(One.Key);
 
 			Named.RemoveFromStart(TEXT("__"));
@@ -1045,9 +843,8 @@ void IAnimationBlueprintImporter::ReadFolded(const TSharedPtr<FJsonObject>& Node
 		}
 	}
 
-	/* Which slot of a node of each kind holds which of its properties */
 	for (const FUObjectJsonValueExport& One : Data.GetArray(TEXT("NodeTypeMap"))) {
-		/* Spelled as a reference to the class, of which only the last part is the struct's name */
+		
 		FString Kind = One.GetString(TEXT("Key"));
 
 		{
@@ -1068,7 +865,6 @@ void IAnimationBlueprintImporter::ReadFolded(const TSharedPtr<FJsonObject>& Node
 		}
 	}
 
-	/* Where each node's own slots are, said against the node it is */
 	for (const FUObjectJsonValueExport& One : Data.GetArray(TEXT("AnimNodeData"))) {
 		const int32 Which = One.GetInteger(TEXT("NodeIndex"), INDEX_NONE);
 
@@ -1083,15 +879,11 @@ void IAnimationBlueprintImporter::ReadFolded(const TSharedPtr<FJsonObject>& Node
 		Folded.Add(Which, Says);
 	}
 
-	/* Which kind of node each of them is, asked of the engine rather than read off the name. The
-	 * class names its properties after the editor's node; the slots are named after the animation
-	 * node inside it, and only the engine says which goes with which. */
 	for (const FString& Key : Keys) {
 		FString NodeType, Rest;
 
 		Key.Split(TEXT("_"), &NodeType, &Rest, ESearchCase::IgnoreCase, ESearchDir::FromEnd);
 
-		/* An unnumbered key splits into its class prefix alone; game nodes prefix theirs too. */
 		if (NodeType.EndsWith(TEXT("AnimGraphNode")) || NodeType.IsEmpty()) NodeType = Key;
 
 		UClass* Class = FindClassByType(NodeType);
@@ -1133,7 +925,6 @@ void IAnimationBlueprintImporter::Unfold(const TSharedPtr<FJsonObject>& Nodes, c
 		for (const TPair<FString, int32>& One : *Named) {
 			if (!Entries->IsValidIndex(One.Value)) continue;
 
-			/* Already on the node, which is what an entry saying nothing means */
 			if ((*Node)->HasField(One.Key)) continue;
 
 			const uint32 Entry = (*Entries)[One.Value];
@@ -1148,14 +939,6 @@ void IAnimationBlueprintImporter::Unfold(const TSharedPtr<FJsonObject>& Nodes, c
 
 			TSharedPtr<FJsonValue> Value = From[At];
 
-			/* An enum value said in terms of whichever enum got to the slot first.
-			 *
-			 * Folded values are shared by what they hold, not by what they mean: every byte that is
-			 * one is the one entry, whether it is a group role, a pose type or the second entry of
-			 * an enum nobody names. The slot is written out against the enum of the first property
-			 * that used it, so a reference pose that is additive reads "EAnimGroupRole::AlwaysFollower",
-			 * which its own enum has never heard of, and is left as the default instead. The number
-			 * is what was kept, so it is said again in the enum of the property reading it. */
 			{
 				FString Said;
 				if (Value.IsValid() && Value->TryGetString(Said) && Said.Contains(TEXT("::"))) {
@@ -1186,17 +969,6 @@ void IAnimationBlueprintImporter::Unfold(const TSharedPtr<FJsonObject>& Nodes, c
 				}
 			}
 
-			/* A layer's group, said under the name it had before the engine moved it.
-			 *
-			 * An output pose used to keep its group as Group, which was empty unless somebody named
-			 * one. This engine keeps it as LayerGroup, starting at a shared group nobody named, and
-			 * reads an old Group into it when an older node is loaded. Folded, the old name is put
-			 * back on a node that has no such property, so it is passed over and every output pose
-			 * comes back in the shared group. Said under the new name, as the engine itself would.
-			 *
-			 * Asked by name, the struct still answers to Group, with the deprecated property it keeps
-			 * the old value in for that load. That is the one the engine reads from once and never
-			 * again, so a property answering under that name is not a reason to leave it there. */
 			FString Called = One.Key;
 
 			if (Called == TEXT("Group")) {
@@ -1265,12 +1037,6 @@ void IAnimationBlueprintImporter::ReadBindings(const TSharedPtr<FJsonObject>& No
 
 	Bindings.Empty();
 
-	/* Which pin of which node each of the class's hand-over properties stands for.
-	 *
-	 * A node that drives something of its own is fed through a property the compiler made for it,
-	 * named after the node and the pin together. Read as a name it is neither: it belongs to no
-	 * node's own properties and stands for no pin of anything. What pairs the two is the node
-	 * itself, which lists what it is fed by alongside what each one is called on the far side. */
 	TMap<FString, TPair<FString, FName>> Handed;
 
 	if (Nodes.IsValid()) {
@@ -1293,12 +1059,6 @@ void IAnimationBlueprintImporter::ReadBindings(const TSharedPtr<FJsonObject>& No
 		}
 	}
 
-	/* What a node is handed from a variable, which is not a wire and not a value.
-	 *
-	 * A pin somebody bound to a variable is not written into the node and not worked out in the
-	 * ubergraph either: the class copies the variable into the node's property before the graph
-	 * runs, and says so as a list of copies. Read as anything else the pin comes back empty, which
-	 * is what a node whose input nothing feeds looks like. */
 	const TSharedPtr<FJsonObject>* Access = nullptr;
 
 	if (!SerializedSparseClassData->TryGetObjectField(TEXT("AnimBlueprintExtension_PropertyAccess"), Access)) return;
@@ -1317,7 +1077,6 @@ void IAnimationBlueprintImporter::ReadBindings(const TSharedPtr<FJsonObject>& No
 	if (!(*Library)->TryGetArrayField(TEXT("DestPaths"), Destinations)) return;
 	if (!(*Library)->TryGetArrayField(TEXT("CopyBatchArray"), Batches)) return;
 
-	/* Every copy the class makes, in the order anything counting them counts */
 	TArray<TSharedPtr<FJsonObject>> Copies;
 
 	for (const TSharedPtr<FJsonValue>& Batch : *Batches) {
@@ -1328,21 +1087,9 @@ void IAnimationBlueprintImporter::ReadBindings(const TSharedPtr<FJsonObject>& No
 		}
 	}
 
-	/* What the nodes say about those copies, where they say anything.
-	 *
-	 * Some classes hand each node a handler naming the copies that fill it in; others keep the
-	 * copies alone and let each one say outright which node property it lands on. Only the first
-	 * kind says what is done to the value on the way, and only the first kind can name the node
-	 * for a copy that lands in the class's own keeping rather than on a node. */
 	TMap<int32, FString> Doing;
 	TMap<int32, int32> Whose;
 
-	/* Kept under each node's own name rather than in one list.
-	 *
-	 * A newer cook gives every node its handler as a constant of its own, named after the node,
-	 * and leaves the list on the extension empty. Read only from the list, nothing is known about
-	 * what any copy does on the way, and every rule somebody wrote as a Not comes back reading its
-	 * variable the right way up: the transition is taken exactly when it should not be. */
 	for (int32 Which = 0; Which < Keys.Num(); ++Which) {
 		const TSharedPtr<FJsonObject>* Handler = nullptr;
 
@@ -1398,7 +1145,6 @@ void IAnimationBlueprintImporter::ReadBindings(const TSharedPtr<FJsonObject>& No
 		}
 	}
 
-	/* A way to something, said as where its steps begin and how many of them there are */
 	const auto Walk = [Steps](const TSharedPtr<FJsonObject>& Path, TArray<FString>& Into) {
 		if (!Path.IsValid()) return;
 
@@ -1444,12 +1190,7 @@ void IAnimationBlueprintImporter::ReadBindings(const TSharedPtr<FJsonObject>& No
 		FName Member;
 
 		if (Onto[0] == TEXT("__AnimBlueprintMutables")) {
-			/* Which of the node's own the value lands on.
-			 *
-			 * Handed straight to a node property the way says so outright. Handed to one the class
-			 * folded away it does not: a folded property that changes at run time is kept in the
-			 * class's mutables, so the copy names a slot there and it is the node that says which
-			 * of its properties reads that slot. */
+			
 			FString Slotted = Onto.Last();
 
 			Slotted.RemoveFromStart(TEXT("__"));
@@ -1469,7 +1210,6 @@ void IAnimationBlueprintImporter::ReadBindings(const TSharedPtr<FJsonObject>& No
 
 			const uint32 Entry = 0x80000000u | static_cast<uint32>(*Slot);
 
-			/* Asked outright rather than with a fallback, which the map only takes from 5.0 */
 			const int32* Told = Whose.Find(Index);
 
 			int32 Which = Told != nullptr ? *Told : INDEX_NONE;
@@ -1491,7 +1231,7 @@ void IAnimationBlueprintImporter::ReadBindings(const TSharedPtr<FJsonObject>& No
 
 			if (Member.IsNone()) continue;
 		} else if (Onto[0].StartsWith(TEXT("__"))) {
-			/* One of the hand-over properties, which is a node's pin under another name */
+			
 			const TPair<FString, FName>* Says = Handed.Find(Onto[0]);
 
 			if (Says == nullptr) continue;
@@ -1507,14 +1247,6 @@ void IAnimationBlueprintImporter::ReadBindings(const TSharedPtr<FJsonObject>& No
 
 		bool bTurned = false;
 
-		/* Something done to the value on the way, which a binding cannot say.
-		 *
-		 * A rule that is nothing but a variable turned round is never compiled as a graph: the
-		 * class copies the variable and negates it as it goes, and there is no bytecode to read
-		 * back. Bound as it stands the node would read the variable the right way up, which is the
-		 * wrong answer every frame. So it is drawn instead the variable, then a Not which is
-		 * what somebody wrote to get a copy that negates in the first place. A member of a struct
-		 * the variable holds is drawn the same way, broken out of it on the way to the Not. */
 		{
 			const FString* Done = Doing.Find(Index);
 			if (Done != nullptr && !Done->EndsWith(TEXT("::None"))) {
@@ -1548,12 +1280,6 @@ void IAnimationBlueprintImporter::Draw(UAnimGraphNode_Base* Node, const FName Me
 
 	UEdGraphPin* Onto = Node->FindPin(Member, EGPD_Input);
 
-	/* A property that was never drawn has no pin to feed.
-	 *
-	 * Most of them say to stay hidden and the node obeys, whatever is driving them and a node
-	 * whose asset is driven rather than set reads as a node with no asset at all: the compiler says
-	 * outright that it points at an animation nobody has heard of. The one thing that settles it is
-	 * that something is handing it a value, which is what is being drawn here. */
 	if (Onto == nullptr && Expose(Node, Member)) {
 		Node->ReconstructNode();
 
@@ -1569,11 +1295,8 @@ void IAnimationBlueprintImporter::Draw(UAnimGraphNode_Base* Node, const FName Me
 		return;
 	}
 
-	/* Drawn once. Saying it again is how a pin learns what it carries, and the run that draws it
-	 * would otherwise put down a second variable and a second Not every time it was asked. */
 	if (Onto->LinkedTo.Num() > 0) return;
 
-	/* The variable, read where the node that wants it is */
 	UK2Node_VariableGet* Reads = NewObject<UK2Node_VariableGet>(Into, UK2Node_VariableGet::StaticClass(), NAME_None, RF_Transactional);
 
 	Into->AddNode(Reads, false, false);
@@ -1591,7 +1314,6 @@ void IAnimationBlueprintImporter::Draw(UAnimGraphNode_Base* Node, const FName Me
 		return;
 	}
 
-	/* And the Not that turns it round, where it was turned round */
 	if (bTurned) {
 		UK2Node_CallFunction* Turns = NewObject<UK2Node_CallFunction>(Into, UK2Node_CallFunction::StaticClass(), NAME_None, RF_Transactional);
 
@@ -1645,19 +1367,12 @@ void IAnimationBlueprintImporter::Hands(const FString& Key, const FName Member, 
 	Says.Add(FHandedOver{ Member, Path, bTurned });
 }
 
-/* A member of a struct the blueprint holds, turned round on its way into a pin.
- *
- * Bound, a way through a struct cannot say it is negated, and the node would read the member the
- * right way up every frame. The compiler only makes a copy that negates from a graph it recognises:
- * a read of the variable, broken down to the member, then a Not. That is what is drawn, one break
- * for each struct along the way, and the compiler makes the one copy from it that the class has. */
 static bool DrawStructInput(UAnimGraphNode_Base* Node, const FName Member, const TArray<FString>& Path, bool bTurned, const int32 Row) {
 	UEdGraph* Into = Node->GetGraph();
 	UEdGraphPin* Onto = Node->FindPin(Member, EGPD_Input);
 
 	if (Into == nullptr || Onto == nullptr || Path.Num() < 2) return false;
 
-	/* Drawn once, the same as a single variable */
 	if (Onto->LinkedTo.Num() > 0) return true;
 
 	UK2Node_VariableGet* Reads = NewObject<UK2Node_VariableGet>(Into, UK2Node_VariableGet::StaticClass(), NAME_None, RF_Transactional);
@@ -1676,7 +1391,6 @@ static bool DrawStructInput(UAnimGraphNode_Base* Node, const FName Member, const
 	for (int32 Step = 1; Held != nullptr && Step < Path.Num(); ++Step) {
 		UScriptStruct* Holds = Cast<UScriptStruct>(Held->PinType.PinSubCategoryObject.Get());
 
-		/* Only a struct is broken down; anything else along the way has no break to draw */
 		if (Held->PinType.PinCategory != UEdGraphSchema_K2::PC_Struct || Holds == nullptr) {
 			Held = nullptr;
 
@@ -1768,16 +1482,6 @@ void IAnimationBlueprintImporter::ApplyBindings(const FString& Key, UAnimGraphNo
 
 	if (Says == nullptr) return;
 
-	/* Drawn rather than bound.
-	 *
-	 * A variable read straight into a pin and a variable bound to that pin come out of the compiler
-	 * as the same thing: it turns the simple read into a copy so the graph never has to run for it.
-	 * So the copy does not say which was written, and either is a fair reading of it.
-	 *
-	 * Drawn is the one worth having. It is the same shape as everything else in the graph, it can
-	 * be followed by eye, and it does not depend on a node's private bookkeeping surviving the trip.
-	 * A way in that needs more than a single read something reached through a struct has no
-	 * one node to draw, so that stays a binding. */
 	int32 Row = 0;
 	const UClass* BindingClass = AnimBlueprint->SkeletonGeneratedClass;
 	if (!BindingClass) BindingClass = AnimBlueprint->ParentClass;
@@ -1789,13 +1493,6 @@ void IAnimationBlueprintImporter::ApplyBindings(const FString& Key, UAnimGraphNo
 			continue;
 		}
 
-		/* Drawn on the node whichever way it is fed.
-		 *
-		 * A property that is hidden reads as a property nobody set, and for one holding an asset
-		 * that is an error outright: the node points at an animation nobody has heard of. Being
-		 * handed a value settles that, and it settles it the same way whether the value is read
-		 * from one variable or reached through something so the pin is drawn either way, and
-		 * only how it is fed is decided below. */
 		if (Expose(Node, One.Member)) {
 			Node->ReconstructNode();
 		}
@@ -1806,7 +1503,6 @@ void IAnimationBlueprintImporter::ApplyBindings(const FString& Key, UAnimGraphNo
 			continue;
 		}
 
-		// Control Rig inputs use compiler-generated transfer properties.
 		if (One.bTurned || Node->GetClass()->GetFName() == TEXT("AnimGraphNode_ControlRig")) {
 			if (!DrawStructInput(Node, One.Member, One.Path, One.bTurned, Row++)) {
 				UE_LOG(LogReflection, Warning, TEXT("\"%s\" could not be wired to %s.%s"),
@@ -1824,7 +1520,6 @@ void IAnimationBlueprintImporter::ApplyBindings(const FString& Key, UAnimGraphNo
 		Binding.PathAsText = FText::FromString(FString::Join(One.Path, TEXT(".")));
 		Binding.bIsBound = true;
 
-		/* The pin settles what it carries, which the way to it does not say */
 		if (const UEdGraphPin* Pin = Node->FindPin(One.Member, EGPD_Input)) {
 			Binding.PinType = Pin->PinType;
 		}
@@ -1838,7 +1533,7 @@ void IAnimationBlueprintImporter::ApplyBindings(const FString& Key, UAnimGraphNo
 }
 
 void IAnimationBlueprintImporter::ExposeHandedOver(UAnimGraphNode_Base* Node, const TArray<FString>& Named) const {
-	/* Taken by reflection, since the node keeps the list to itself */
+	
 	const FArrayProperty* Exposed = FindFProperty<FArrayProperty>(Node->GetClass(), TEXT("CustomPinProperties"));
 
 	if (Exposed == nullptr) return;
@@ -1867,8 +1562,6 @@ void IAnimationBlueprintImporter::ExposeHandedOver(UAnimGraphNode_Base* Node, co
 
 		if (bAlready) continue;
 
-		/* Said the way the engine says it when it brings an older node forward: a name, and that it
-		 * is shown. What the value is stays the far side's business, and the node reads it there. */
 		FOptionalPinFromProperty* Says = reinterpret_cast<FOptionalPinFromProperty*>(Held.GetRawPtr(Held.AddValue()));
 
 		Says->PropertyName = Which;
@@ -1880,9 +1573,9 @@ void IAnimationBlueprintImporter::ExposeHandedOver(UAnimGraphNode_Base* Node, co
 }
 
 namespace {
-	/* One property of a node, shown, where the node has it under exactly that name */
+	
 	bool ExposeNamed(UAnimGraphNode_Base* Node, const FName Member) {
-		/* The ones the node keeps openly, which are its own properties */
+		
 		for (FOptionalPinFromProperty& Held : Node->ShowPinForProperties) {
 			if (Held.PropertyName != Member) continue;
 
@@ -1893,7 +1586,6 @@ namespace {
 			return true;
 		}
 
-		/* And the ones it makes for whatever it drives, which it keeps to itself */
 		const FArrayProperty* Exposed = FindFProperty<FArrayProperty>(Node->GetClass(), TEXT("CustomPinProperties"));
 
 		if (Exposed == nullptr) return false;
@@ -1923,9 +1615,6 @@ namespace {
 bool IAnimationBlueprintImporter::Expose(UAnimGraphNode_Base* Node, const FName Member) const {
 	if (ExposeNamed(Node, Member)) return true;
 
-	/* An element of an array names its pin with the index on the end, where the node holds the
-	 * array itself under the bare name and makes a pin per element off that one entry. So a name
-	 * nothing answers to is worth trying again with the index taken off. */
 	FString Named = Member.ToString();
 
 	int32 Last = INDEX_NONE;
@@ -1942,17 +1631,6 @@ bool IAnimationBlueprintImporter::Expose(UAnimGraphNode_Base* Node, const FName 
 void IAnimationBlueprintImporter::AnswerThrough(FUObjectExportContainer* Container) {
 	if (Container == nullptr) return;
 
-	/* Every pin of every node, said as somewhere a stretch of the ubergraph can answer into.
-	 *
-	 * An input worked out rather than typed in is not written on the node: the compiler puts the
-	 * working out in the ubergraph, gives the node a handler that jumps to it, and has it write the
-	 * answer back onto the node when it lands. Laid out as written, that working out goes where it
-	 * was written among the events and comes back as a handful of reads sitting in the event
-	 * graph, wired to nothing, while the pin they were worked out for stays empty.
-	 *
-	 * Where it belongs is beside the node, feeding the pin. Saying so for every pin is what lets a
-	 * stretch be recognised: each one names the node and the property it writes, and only a stretch
-	 * that writes to one of these is taken out of the events. */
 	for (const FUObjectExport* NodeExport : Container->Exports) {
 		UAnimGraphNode_Base* Node = Cast<UAnimGraphNode_Base>(NodeExport->Object);
 
@@ -1961,20 +1639,12 @@ void IAnimationBlueprintImporter::AnswerThrough(FUObjectExportContainer* Contain
 		for (UEdGraphPin* Pin : Node->Pins) {
 			if (Pin == nullptr || Pin->Direction != EGPD_Input) continue;
 
-			/* A pose is drawn from node to node, and was never worked out anywhere */
 			if (UAnimationGraphSchema::IsPosePin(Pin->PinType)) continue;
 
 			const FString Key = NodeExport->GetName().ToString();
 
 			Answers(Key, Pin->PinName, Pin);
 
-			/* And under the slot it was folded into, where it was folded into one that changes.
-			 *
-			 * A value that changes at run time and was folded away is not written into the node at
-			 * all: the compiler gives it a slot in the class's mutables, and the working out ends by
-			 * writing that slot. Said only under the node's own name, the write names nothing here,
-			 * so the working out is thrown away with the compiler's own and the node is left reading
-			 * whatever the slot started as. */
 			const int32 Which = NodesKeys.IndexOfByKey(Key);
 			const TArray<uint32>* Entries = Folded.Find(Which);
 			const FString* Kind = Kinds.Find(Key);
@@ -1995,7 +1665,6 @@ void IAnimationBlueprintImporter::AnswerThrough(FUObjectExportContainer* Contain
 			for (const TPair<FString, int32>& Held : MutableAt) {
 				if (Held.Value != Slot) continue;
 
-				/* Kept without the leading underscores, which the write itself is spelled with */
 				Answers(TEXT("__AnimBlueprintMutables"), FName(*(TEXT("__") + Held.Key)), Pin);
 				Answers(TEXT("__AnimBlueprintMutables"), FName(*Held.Key), Pin);
 
@@ -2008,11 +1677,6 @@ void IAnimationBlueprintImporter::AnswerThrough(FUObjectExportContainer* Contain
 void IAnimationBlueprintImporter::DrawBindings(FUObjectExportContainer* Container) const {
 	if (Container == nullptr) return;
 
-	/* Done last of all.
-	 *
-	 * What is drawn sits beside the node it feeds, so it can only be put down once that node is
-	 * where it is going to stay. Laying the graph out moves every node it knows about and none of
-	 * these, so anything drawn before it ends up beside where a node used to be. */
 	for (const FUObjectExport* NodeExport : Container->Exports) {
 		if (UAnimGraphNode_Base* Node = Cast<UAnimGraphNode_Base>(NodeExport->Object)) {
 			ApplyBindings(NodeExport->GetName().ToString(), Node);
@@ -2028,8 +1692,6 @@ void IAnimationBlueprintImporter::ShowBoundPins(const TSharedPtr<FJsonObject>& A
 
 		if (Node == nullptr) continue;
 
-		/* Asked of the node, since a binding can have come from either shape the cook arrives in
-		 * and only the node knows about both */
 		TArray<FName> Says;
 
 #if !UE4_25_BELOW
@@ -2042,16 +1704,6 @@ void IAnimationBlueprintImporter::ShowBoundPins(const TSharedPtr<FJsonObject>& A
 
 		if (Says.Num() == 0) continue;
 
-		/* Drawn on the node rather than left in the details.
-		 *
-		 * Whether a property was ever drawn as a pin is the editor's own bookkeeping and the cook
-		 * throws it away, so the engine falls back to what the property says about itself and
-		 * most of them say to stay hidden. A property nobody touched staying hidden is right; one
-		 * somebody bound to a variable is not, since the whole reason it is bound is that it was
-		 * being driven, and driven properties are read off the node in every other graph here.
-		 *
-		 * Both come back from the cook the same way, so this cannot be read from the asset. It is
-		 * the more useful of the two readings rather than the provably right one. */
 		bool bAny = false;
 
 		for (const FName One : Says) {
@@ -2065,12 +1717,7 @@ void IAnimationBlueprintImporter::ShowBoundPins(const TSharedPtr<FJsonObject>& A
 }
 
 void IAnimationBlueprintImporter::CreateGraph(const TSharedPtr<FJsonObject>& AnimNodeProperties, UEdGraph* AnimGraph, FUObjectExportContainer* Container) {
-	/* Nowhere to put them.
-	 *
-	 * An animation layer interface has no animation graph of its own: it says what its layers take
-	 * and hand back, and draws none of them. Carried on regardless, every node is made belonging to
-	 * nothing, and a node belonging to nothing is not something the engine will make. It does not
-	 * refuse either it stops the editor where it stands. */
+	
 	if (AnimGraph == nullptr) {
 		const int32 Waiting = AnimNodeProperties.IsValid() ? AnimNodeProperties->Values.Num() : 0;
 
@@ -2085,10 +1732,8 @@ void IAnimationBlueprintImporter::CreateGraph(const TSharedPtr<FJsonObject>& Ani
 		return;
 	}
 
-	/* Kept, since a pose saved in this graph can be borrowed from any other */
 	AnimNodeContainers.AddUnique(Container);
 
-	/* Remove all pre-existing nodes */
 	if (AnimGraph) {
 		for (UEdGraphNode* Node : AnimGraph->Nodes) {
 			if (Node) {
@@ -2107,15 +1752,6 @@ void IAnimationBlueprintImporter::CreateGraph(const TSharedPtr<FJsonObject>& Ani
 	HandleNodeDeserialization(Container);
 	ShowBoundPins(AnimNodeProperties, Container);
 
-	/* Drawn as well where the ubergraph is what feeds it.
-	 *
-	 * Before property access, a pin driven by anything more than one variable read was cooked as a
-	 * handler that jumps into the ubergraph, works the value out there, and writes it onto the node
-	 * (an animation picked out of an array, say). The cook keeps no copy record for that, so nothing
-	 * above says the pin was ever drawn, and a hidden pin is somewhere no stretch can answer into:
-	 * the working out is left among the events and the node keeps the nothing it was cooked with,
-	 * which for a sequence player is an animation nobody has heard of. The writes say which members
-	 * they are, so every member the ubergraph writes on a node is drawn. */
 	{
 		const TArray<TSharedPtr<FJsonValue>>* Statements = nullptr;
 
@@ -2174,12 +1810,6 @@ void IAnimationBlueprintImporter::CreateGraph(const TSharedPtr<FJsonObject>& Ani
 	AutoLayoutAnimGraphNodes(Container->Exports);
 	DrawBindings(Container);
 
-	/* Every pin of every node said as somewhere a stretch of the ubergraph can answer into.
-	 *
-	 * This was left off while a stretch that is jumped to could not be bounded: read forward from a
-	 * handler that was only a jump, hundreds of them each claimed most of the blueprint. A stretch
-	 * now begins where its handler's jump lands and stops at the first jump inside it, so one that
-	 * cannot be bounded is left among the events rather than taking the graph with it. */
 	AnswerThrough(Container);
 
 	for (const FUObjectExport* ExportNode : Container->Exports) {
@@ -2193,9 +1823,6 @@ void IAnimationBlueprintImporter::CreateGraph(const TSharedPtr<FJsonObject>& Ani
 					
 			FString MachineName = StateMachineObject->GetStringField(TEXT("MachineName"));
 
-			/* A graph already there under that name, which a sequence reflected onto again still has
-			 * from the last time. Renaming on top of it is fatal, so the old one is moved out of the
-			 * way and off the graph it hung from first. */
 			if (UObject* Existing = StaticFindObjectFast(nullptr, StateMachine, FName(*MachineName))) {
 				if (Existing != EditorStateMachineGraph) {
 					if (UEdGraph* ExistingGraph = Cast<UEdGraph>(Existing)) {
@@ -2221,7 +1848,6 @@ void IAnimationBlueprintImporter::CreateGraph(const TSharedPtr<FJsonObject>& Ani
 			StateMachine->EditorStateMachineGraph = EditorStateMachineGraph;
 			CreateStateMachineGraph(EditorStateMachineGraph, StateMachineObject, GetObjectSerializer(), RootAnimNodeContainer, ReversedNodesKeys, this, AnimBlueprint);
 
-			/* Add nodes to graph */
 			if (!StateMachineObject->HasField(TEXT("States"))) continue;
 
 			TArray<TSharedPtr<FJsonValue>> States = StateMachineObject->GetArrayField(TEXT("States"));
@@ -2279,7 +1905,7 @@ void IAnimationBlueprintImporter::CreateGraph(const TSharedPtr<FJsonObject>& Ani
 }
 
 void inline LinkPoseInputPin(const FString& PinName, UAnimGraphNode_Base* Node, UAnimGraphNode_Base* TargetNode, UEdGraph* AnimGraph) {
-	/* A link to a node that was never made (its kind has no editor node here) leaves nothing to feed the pin. */
+	
 	if (!TargetNode) {
 		UE_LOG(LogReflection, Warning, TEXT("%s.%s was to be fed by a node that was not made"), *Node->GetName(), *PinName);
 		return;
@@ -2299,8 +1925,6 @@ void inline LinkPoseInputPin(const FString& PinName, UAnimGraphNode_Base* Node, 
 		return;
 	}
 
-	/* Said rather than passed over, since a pose that goes nowhere is a graph of loose nodes and
-	 * nothing about the node says which of the two ends was missing */
 	UE_LOG(LogReflection, Warning, TEXT("\"%s\" was to feed %s.%s: %s"),
 		*TargetNode->GetName(), *Node->GetName(), *PinName,
 		InputPin == nullptr
@@ -2316,7 +1940,6 @@ void IAnimationBlueprintImporter::UpdateBlendListByEnumVisibleEntries(FUObjectEx
         return;
     }
 
-	/* Get the BoundEnum set before in the BlendListByEnum node */
     const UEnum* BoundEnum = BlendListByEnum->GetEnum();
     if (!BoundEnum) {
         return;
@@ -2324,12 +1947,6 @@ void IAnimationBlueprintImporter::UpdateBlendListByEnumVisibleEntries(FUObjectEx
 
 	TArray<TSharedPtr<FJsonValue>> EnumToPoseIndexArray = NodeJsonObject->GetArrayField(TEXT("EnumToPoseIndex"));
 
-	/* Create VisibleEnumEntries array using the enum.
-	 *
-	 * In the order of the poses they choose, not the order of the enum. The compiler numbers each
-	 * entry's pose by where the entry stands in this list, so a list in enum order gives every
-	 * entry added out of order the pose of another: a blend somebody built as Back, Forward, Left
-	 * comes back choosing Forward's pose for Back. */
 	TArray<FName> VisibleEnumEntries;
 
 	TArray<TPair<int32, FName>> ByPose;
@@ -2391,8 +2008,6 @@ void IAnimationBlueprintImporter::UpdateBlendListByEnumVisibleEntries(FUObjectEx
 		BlendPoseIndex++;
 	}
 
-	/* Map poses corresponding to the bound enum. The entries are in pose order, so each pin past
-	 * the default takes the pose of the same number. */
 	for (const TPair<int32, FName>& One : ByPose) {
 		const int32 PoseIndex = One.Key;
 
@@ -2416,11 +2031,9 @@ void IAnimationBlueprintImporter::CreateAnimGraphNodes(UEdGraph* AnimGraph, cons
 
 		TSharedPtr<FJsonObject> Value = Pair.Value->AsObject();
 
-		/* Find the NodeType and GUID from the key */
 		FString NodeType, NodeStringGUID; {
 			Key.Split(TEXT("_"), &NodeType, &NodeStringGUID, ESearchCase::IgnoreCase, ESearchDir::FromEnd);
 
-			/* Handle case for format: "AnimGraphNode[0]" */
 			if (Key.Contains("[")) {
 				FString CleanKey = Key.Left(Key.Find("["));
 				
@@ -2433,17 +2046,14 @@ void IAnimationBlueprintImporter::CreateAnimGraphNodes(UEdGraph* AnimGraph, cons
 			}
 		}
 
-		/* An unnumbered key splits into its class prefix alone; game nodes prefix theirs too ("FortAnimGraphNode_BlendFacialCurves"). */
 		if (NodeType.EndsWith(TEXT("AnimGraphNode"))) {
 			NodeType = Key;
 		}
 
-		/* Redirections */
 		if (NodeType == "AnimGraphNode_SubInput") {
 			NodeType = "AnimGraphNode_LinkedInputPose";
 		}
 
-		/* 4.24 renamed the layer node (BaseEngine.ini keeps the class redirect); 4.2x cooks still name it the old way */
 		if (NodeType == "AnimGraphNode_Layer") {
 			NodeType = "AnimGraphNode_LinkedAnimLayer";
 		}
@@ -2452,7 +2062,6 @@ void IAnimationBlueprintImporter::CreateAnimGraphNodes(UEdGraph* AnimGraph, cons
 			NodeType = "AnimGraphNode_LinkedAnimGraph";
 		}
 
-		/* Only add json object data, transition result is handled different */
 		if (NodeType == "AnimGraphNode_TransitionResult") {
 			OutContainer.Exports.Add(
 				new FUObjectExport(
@@ -2468,15 +2077,6 @@ void IAnimationBlueprintImporter::CreateAnimGraphNodes(UEdGraph* AnimGraph, cons
 			continue;
 		}
 
-		/* Parse the NodeGuid, if not parsed properly, generate a new one.
-		 *
-		 * UE4 named node properties after the node's guid ("AnimGraphNode_ApplyAdditive_10AB22C6...") so it
-		 * parses straight back out. UE5 numbers them instead ("AnimGraphNode_ModifyBone_3"), so the parse fails
-		 * for every node and FGuid() is all zeroes, not a fresh guid, so they would all end up sharing one.
-		 * FAnimBlueprintCompilerContext does NodeGuidToIndexMap.Add(Node->NodeGuid, Index) per node, and TMap::Add
-		 * overwrites on a duplicate key, so a whole graph of zeroes collapses to a single entry pointing at
-		 * whichever node compiled last. Everything that resolves a node through that map afterward state
-		 * machines, asset players, blend space graphs then reads the wrong index. */
 		FGuid NodeGuid; {
 			FGuid::Parse(NodeStringGUID, NodeGuid);
 
@@ -2492,7 +2092,7 @@ void IAnimationBlueprintImporter::CreateAnimGraphNodes(UEdGraph* AnimGraph, cons
 			{
 				const TSharedPtr<FJsonObject>* Source = nullptr;
 				if (Value->TryGetObjectField(SourcePin, Source)) {
-					// Keep the primary pose flowing when the target editor lacks the cooked mapping node.
+					
 					TSharedPtr<FJsonObject> Fallback = MakeShared<FJsonObject>();
 					Fallback->SetObjectField(TEXT("A"), *Source);
 					Fallback->SetNumberField(TEXT("Alpha"), 0.0);
@@ -2520,7 +2120,6 @@ void IAnimationBlueprintImporter::CreateAnimGraphNodes(UEdGraph* AnimGraph, cons
 		Node->NodeGuid = NodeGuid;
 		if (bPoseFallback) Node->NodeComment = FString::Printf(TEXT("%s fallback"), *NodeType);
 
-		/* Add new node */
 		OutContainer.Exports.Add(
 			new FUObjectExport(
 				FName(*Key),
@@ -2557,27 +2156,17 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 		UAnimGraphNode_Base* Node = Cast<UAnimGraphNode_Base>(NodeExport->Object);
 		TSharedPtr<FJsonObject> NodeProperties = NodeExport->JsonObject;
 
-		/* Post-processing modifications ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 		if (NodeProperties->HasField(TEXT("GroupRole")) && NodeProperties->HasField(TEXT("GroupIndex"))) {
-			/* -1 is no group at all, and the class only names as many as it has */
+			
 			{
 				const int32 Which = NodeProperties->GetIntegerField(TEXT("GroupIndex"));
 				if (SyncGroupNames.IsValidIndex(Which)) {
 					const FStructProperty* Inside = GetNodeStructProperty(Node);
 					const UScriptStruct* Holds = Inside != nullptr ? Inside->Struct : nullptr;
 
-					/* Which sync group it plays in, said the way this engine says it.
-					 *
-					 * An older one numbers them, against a list the class keeps, and holds the number
-					 * and the part it plays together in one struct. A newer one names the group on the
-					 * node itself and says separately whether it syncs at all.
-					 *
-					 * Written the old way and read by the new, none of it lands anywhere: the struct it
-					 * was put in does not exist, so the node plays in no group and nothing says why. */
 					if (Holds != nullptr && Holds->FindPropertyByName(TEXT("GroupName")) != nullptr) {
 						NodeProperties->SetStringField(TEXT("GroupName"), SyncGroupNames[Which]);
 
-						/* Named but never told to use it, a group is just a name sitting on a node */
 						if (Holds->FindPropertyByName(TEXT("Method")) != nullptr && !NodeProperties->HasField(TEXT("Method"))) {
 							NodeProperties->SetStringField(TEXT("Method"), TEXT("EAnimSyncMethod::SyncGroup"));
 						}
@@ -2593,9 +2182,6 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 			}
 		}
 
-		/* 4.26 names the group on the node already, but has no Method: 5.0 added it, and a named
-		 * group with the method left at its default is refused at compile ("set to not use named
-		 * sync groups, but a sync group is set"). Named is syncing, so it is said so. */
 		{
 			FString Grouped;
 			if (NodeProperties->TryGetStringField(TEXT("GroupName"), Grouped) && !Grouped.IsEmpty() && Grouped != TEXT("None") && !NodeProperties->HasField(TEXT("Method"))) {
@@ -2609,7 +2195,7 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 		}
 
 #if ENGINE_UE4
-		/* UE5+ games use PhysicsBodyDefinitions for AnimGraphNode_AnimDynamics */
+		
 		if (NodeProperties->HasField(TEXT("PhysicsBodyDefinitions"))) {
 			TSharedPtr<FJsonObject> PhysicsBodyDefinition = NodeProperties->GetArrayField(TEXT("PhysicsBodyDefinitions"))[0]->AsObject();
 			if (PhysicsBodyDefinition.IsValid()) {
@@ -2619,7 +2205,7 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 			}
 		}
 #else
-		/* UE5+ games use PhysicsBodyDefinitions for AnimGraphNode_AnimDynamics */
+		
 		if (NodeExport->HasProperty("BoxExtents")) {
 			TSharedPtr<FJsonObject> PhysicsBodyDefinition = MakeShared<FJsonObject>();
 			auto& RootValues = NodeExport->JsonObject->Values;
@@ -2650,7 +2236,6 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 				}
 			};
 
-			/* Move all PhysicsBodyDefinition related fields */
 			MoveField(TEXT("BoundBone"));
 			MoveField(TEXT("BoxExtents"));
 			MoveField(TEXT("LocalJointOffset"));
@@ -2658,7 +2243,6 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 			MoveField(TEXT("CollisionType"));
 			MoveField(TEXT("SphereCollisionRadius"));
 
-			/* Create array and assign */
 			TArray<TSharedPtr<FJsonValue>> PhysicsBodyDefinitionsArray;
 			PhysicsBodyDefinitionsArray.Add(MakeShared<FJsonValueObject>(PhysicsBodyDefinition));
 
@@ -2667,7 +2251,7 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 #endif
 
 #if ENGINE_UE4
-		/* Looks like UE5 flipped axes on LocalJointOffset */
+		
 		if (GReflectionRuntime.IsUE5OrNewer()) {
 			if (NodeProperties->HasField(TEXT("LocalJointOffset"))) {
 				auto LocalJointOffset = NodeProperties->GetObjectField(TEXT("LocalJointOffset"));
@@ -2678,20 +2262,6 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 		}
 #endif
 		
-		/* What the node hands the thing it runs, which is rebuilt rather than read back.
-		 *
-		 * A node that drives something of its own a control rig, a linked graph is handed its
-		 * values through properties the compiler makes on the class, each named after the node that
-		 * wanted it. The class still names them, and they are the names of a node that no longer
-		 * exists: this one was made fresh, so the properties it asks for will be called something
-		 * else entirely.
-		 *
-		 * Read back as they stand, the node names properties nothing declares, and what it hands
-		 * over is read off the end of them the first time the graph runs.
-		 *
-		 * The half worth keeping is the other one, which says what each value is called on the far
-		 * side. Given pins for those, the compiler makes the properties and names both halves
-		 * itself, against this node. */
 		TArray<FString> Handing;
 
 #if !UE4_22_BELOW
@@ -2710,15 +2280,6 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 		}
 #endif
 
-		/* What rig to run, said the way this engine says it.
-		 *
-		 * A newer engine keeps it behind a reference that names either a class or an asset; an
-		 * older one names the class outright. Written by the newer and read by the older, the
-		 * property the asset names is not on the node at all, so it is passed over in silence and
-		 * the node comes back with no rig to spawn which the graph will not run without.
-		 *
-		 * Asked of the node rather than of the version, so the engine that already has the newer
-		 * shape is left to read it as it stands. */
 		for (const TPair<FString, FString>& Says : {
 			TPair<FString, FString>(TEXT("ControlRigAssetReference"), TEXT("ControlRigClass")),
 			TPair<FString, FString>(TEXT("DefaultControlRigAssetReference"), TEXT("DefaultControlRigClass"))
@@ -2751,7 +2312,6 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 
 		GetObjectSerializer()->DeserializeObjectProperties(NodeProperties, Node);
 
-		/* Once what it runs is known, since the pins are drawn from what that says it takes */
 #if !UE4_22_BELOW
 		if (Handing.Num() > 0) {
 			const UClass* TargetClass = CastChecked<UAnimGraphNode_CustomProperty>(Node)->GetTargetClass();
@@ -2764,21 +2324,16 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 		}
 #endif
 
-		/* Specific needs for certain nodes ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 		if (UAnimGraphNode_SaveCachedPose* SaveCachedPose = Cast<UAnimGraphNode_SaveCachedPose>(Node)) {
 			SaveCachedPose->CacheName = NodeProperties->GetStringField(TEXT("CachePoseName"));
 		}
 
 		if (UAnimGraphNode_UseCachedPose* UseCachedPose = Cast<UAnimGraphNode_UseCachedPose>(Node)) {
-			/* The name it borrows under, said whether or not the saver is ever found.
-			 *
-			 * The engine looks the saver up by this name itself, over every graph the blueprint
-			 * has, whenever the node it is holding turns out to be no good. Left empty there is
-			 * nothing to look up: the compiler reaches for the node instead and goes down on it. */
+			
 			{
 				FString Cached;
 				if (NodeProperties->TryGetStringField(TEXT("CachePoseName"), Cached)) {
-					/* Set the way the class says to, since the node keeps it to itself */
+					
 					if (FStrProperty* Under = FindFProperty<FStrProperty>(UAnimGraphNode_UseCachedPose::StaticClass(), TEXT("NameOfCache"))) {
 						Under->SetPropertyValue_InContainer(UseCachedPose, Cached);
 					}
@@ -2789,14 +2344,7 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 				const TSharedPtr<FJsonObject> LinkToCachingNode = NodeProperties->GetObjectField(TEXT("LinkToCachingNode"));
 
 				if (LinkToCachingNode->HasField(TEXT("LinkID"))) {
-					/* Kept until every graph has been laid out.
-					 *
-					 * The node that saved a pose is not in the graph borrowing it, and is not always
-					 * in a graph made before it: a layer saves a pose the animation graph borrows, and
-					 * a state machine borrows one saved outside it. Looked for while this graph is
-					 * being laid out, it is looked for in graphs that do not exist yet, and each of
-					 * those comes out as a pose borrowed from nothing no name on the node, and
-					 * nothing drawn between the two. */
+					
 					Borrowed.Add(TPair<TWeakObjectPtr<UAnimGraphNode_UseCachedPose>, FString>(UseCachedPose, LinkToCachingNode->GetStringField(TEXT("LinkID"))));
 				}
 			}
@@ -2804,14 +2352,6 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 
 		HandlePropertyBinding(NodeExport, GetContainer()->JsonObjects, Node, this, AnimBlueprint);
 
-		/* Which enum a blend by enum blends by, worked out from what drives it.
-		 *
-		 * The cook keeps no word of it on the node, and the older way of saying a binding is worked
-		 * back to it above. The newer way says it on the class, as a way through the instance to the
-		 * value, and nothing followed that way to the end: every blend by enum then reads as one by an
-		 * enum this build has not got, and is blended by number instead, enums this build has or not.
-		 * Followed step by step through what each step holds, the last one is the enum. Asked before
-		 * the bindings are put on, since the pin that takes the value is drawn as that enum. */
 		{
 			UAnimGraphNode_BlendListByEnum* ByEnum = Cast<UAnimGraphNode_BlendListByEnum>(Node);
 			if (ByEnum != nullptr && ByEnum->GetEnum() == nullptr) {
@@ -2851,7 +2391,6 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 							Blends = AsEnum->GetEnum();
 						}
 
-						/* Set the way the older way sets it, since the node keeps it to itself */
 						if (Blends != nullptr) {
 							if (FObjectProperty* Bound = FindFProperty<FObjectProperty>(ByEnum->GetClass(), TEXT("BoundEnum"))) {
 								Bound->SetObjectPropertyValue_InContainer(ByEnum, Blends);
@@ -2864,19 +2403,8 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 			}
 		}
 
-		/* And whatever the class hands it, which is said the way newer engines say it */
 		ApplyBindings(NodeExport->GetName().ToString(), Node);
 
-		/* A blend by an enum this build has not got, blended by number instead.
-		 *
-		 * The node blends one pose per entry of an enum, and which enum is not on the node: the
-		 * editor works it back out from whatever drives it. Where that enum belongs to a build this
-		 * one is not, there is nothing to work out, and the node is past saving the editor says
-		 * as much, and says the only thing to do is delete it and start again.
-		 *
-		 * Blending by number is the same node underneath: the same poses in the same order, chosen
-		 * by index rather than by name. What is lost is the names, so they are said in a comment
-		 * rather than quietly dropped. */
 		{
 			const UAnimGraphNode_BlendListByEnum* ByEnum = Cast<UAnimGraphNode_BlendListByEnum>(Node);
 			if (ByEnum != nullptr && ByEnum->GetEnum() == nullptr) {
@@ -2887,17 +2415,8 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 
 					ByNumber->CreateNewGuid();
 
-					/* Read again into the new node, since the poses and their times are the same */
 					GetObjectSerializer()->DeserializeObjectProperties(NodeProperties, ByNumber);
 
-					/* Left on the pose the cooked node chose, rather than on its first one.
-					 *
-					 * By enum, the value goes through the node's own map of entries to poses, and the
-					 * first pose is the default no entry picks: in most blends it is the one nobody
-					 * wired. By number there is no map, and nothing drives the number either, since
-					 * whatever drove the enum is what this build hasn't got. So the node is told the
-					 * pose the cook's own value maps to, which is the one the game plays until its code
-					 * says otherwise. */
 					{
 						const TArray<TSharedPtr<FJsonValue>>* Mapped = nullptr;
 						if (NodeProperties->TryGetArrayField(TEXT("EnumToPoseIndex"), Mapped)) {
@@ -2942,10 +2461,6 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 			}
 		}
 
-		/* Which layer a linked layer node runs is said in UE5 by its function reference, not by the
-		 * runtime node's Layer: the name, title and every pose pin the node makes come from it. A cook
-		 * only keeps the runtime node, so the reference is put back from Layer and Interface, the way
-		 * UAnimGraphNode_LinkedAnimLayer::SetLayerName does (not exported, so done here by hand). */
 #if !UE4_23_BELOW
 		{
 			UAnimGraphNode_LinkedAnimLayer* LayerNode = Cast<UAnimGraphNode_LinkedAnimLayer>(Node);
@@ -2964,8 +2479,6 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 					}
 				}
 
-				/* And the guid of the interface graph it names, which is how the editor keeps a layer node
-				 * pointed at its layer through a rename */
 				if (!LayerNode->InterfaceGuid.IsValid() && AnimBlueprint != nullptr) {
 					for (const FBPInterfaceDescription& Implemented : AnimBlueprint->ImplementedInterfaces) {
 						for (const UEdGraph* InterfaceGraph : Implemented.Graphs) {
@@ -2988,7 +2501,6 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 		Node->AllocateDefaultPins();
 		Node->Modify();
 
-		/* How many poses it was written with, taken before anything is added to it */
 		int32 Poses = INDEX_NONE;
 
 		{
@@ -3000,12 +2512,6 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 
 		Node->PostPlacedNewNode();
 
-		/* Put back to the number of poses it was written with.
-		 *
-		 * Placing a blend node gives it a pose to start from, which is right for one somebody has
-		 * just dropped into a graph and wrong for one that is being read back: it was written with
-		 * every pose it had. Left alone, each of them comes back one pose over, wired to nothing,
-		 * and the times no longer line up with the poses they were for. */
 		if (Poses != INDEX_NONE) {
 			{
 				const FStructProperty* Inside = GetNodeStructProperty(Node);
@@ -3031,14 +2537,6 @@ void IAnimationBlueprintImporter::HandleNodeDeserialization(FUObjectExportContai
 					if (bTrimmed) {
 						Node->ReconstructNode();
 
-						/* And the pin the pose left behind goes with it.
-						 *
-						 * Laying a node out again keeps a pin that no longer answers to anything, so
-						 * long as somebody had put something on it the point being to show what was
-						 * about to be lost rather than drop it quietly. Here what was put on it is the
-						 * blend time the editor gave the pose it added of its own accord, and that pose
-						 * is the one just taken off again. Nothing is being lost, so nothing is shown:
-						 * the pin is taken off with it. */
 						for (int32 At = Node->Pins.Num() - 1; At >= 0; --At) {
 							UEdGraphPin* Pin = Node->Pins[At];
 
@@ -3112,9 +2610,6 @@ void IAnimationBlueprintImporter::ConnectAnimGraphNodes(FUObjectExportContainer*
                             
                             FString IndexedPinName = FString::Printf(TEXT("%s_%d"), *Pair.Key, Index);
 
-                            /* A linked anim graph or layer names its pose pins after the poses the graph it
-                             * runs takes in, kept beside them as InputPoseNames, rather than by index:
-                             * InputPoses[i] is the pin called InputPoseNames[i]. */
                             if (Key == TEXT("InputPoses")) {
                                 const TArray<TSharedPtr<FJsonValue>>* PoseNames = nullptr;
 
@@ -3126,9 +2621,6 @@ void IAnimationBlueprintImporter::ConnectAnimGraphNodes(FUObjectExportContainer*
                                     }
                                 }
 
-                                /* A cook leaves InputPoseNames empty. The editor node still makes one pose
-                                 * pin per input the layer takes, in that same order, so the Index-th pose
-                                 * input is the one InputPoses[Index] fed. */
                                 if (Node->FindPin(IndexedPinName, EGPD_Input) == nullptr) {
                                     int32 PoseInput = 0;
 
@@ -3145,9 +2637,6 @@ void IAnimationBlueprintImporter::ConnectAnimGraphNodes(FUObjectExportContainer*
                                     }
                                 }
 
-                                /* Still nothing to feed: the layer the node runs has no graph yet (the
-                                 * main graph is laid out before the layers are), so the node has made
-                                 * no pose pins. Held back until every layer graph exists. */
                                 if (Node->FindPin(IndexedPinName, EGPD_Input) == nullptr && IsLinkedAnimGraphNode(Node)) {
                                     FPendingLayerPose& Pending = PendingLayerPoses.AddDefaulted_GetRef();
                                     Pending.Node = Node;
@@ -3167,12 +2656,7 @@ void IAnimationBlueprintImporter::ConnectAnimGraphNodes(FUObjectExportContainer*
             }
             
             if (Value->Type == EJson::Object && Value->AsObject()->HasTypedField<EJson::String>(TEXT("LinkID"))) {
-                /* Borrowing a cached pose is not a pin being fed.
-                 *
-                 * It reads like every other link and it is not one: it names the node that saved
-                 * the pose rather than something feeding a pin, and neither end has a pin for it.
-                 * Which node it is gets settled once every graph exists, since the saver is rarely
-                 * in the graph doing the borrowing. */
+                
                 if (Key == TEXT("LinkToCachingNode")) {
                     continue;
                 }
@@ -3206,8 +2690,6 @@ void IAnimationBlueprintImporter::ConnectAnimGraphNodes(FUObjectExportContainer*
     }
 }
 
-/* In newer versions of Unreal Engine, EvaluateGraphExposedInputs was moved to the main AnimBlueprintGeneratedClass class */
-/* Here, we move them into the node data to use more easily */
 void IAnimationBlueprintImporter::ProcessEvaluateGraphExposedInputs(const TSharedPtr<FJsonObject>& AnimNodeProperties) const {
 	if (!GetAssetData()->HasField(TEXT("EvaluateGraphExposedInputs"))) return;
 	TArray<TSharedPtr<FJsonValue>> EvaluateInputs = GetAssetData()->GetArrayField(TEXT("EvaluateGraphExposedInputs"));
@@ -3219,7 +2701,6 @@ void IAnimationBlueprintImporter::ProcessEvaluateGraphExposedInputs(const TShare
 
 		if (!InputObj.IsValid() || !InputObj->TryGetObjectField(TEXT("ValueHandlerNodeProperty"), Owner)) continue;
 
-		/* Named as an object before 4.25 and as a field path after */
 		FString NodeName;
 
 		{
@@ -3241,8 +2722,7 @@ void IAnimationBlueprintImporter::ProcessEvaluateGraphExposedInputs(const TShare
 }
 
 void IAnimationBlueprintImporter::SettleLayerPoses() {
-	/* Every node waiting is laid out again once, now that the layer it runs has a graph and so a
-	 * signature to take its pose pins from */
+	
 	TSet<UAnimGraphNode_Base*> Rebuilt;
 
 	for (const FPendingLayerPose& Pending : PendingLayerPoses) {
@@ -3291,7 +2771,6 @@ void IAnimationBlueprintImporter::SettleInputPoses(UEdGraph* Layer) const {
 
 	if (Taking.Num() == 0) return;
 
-	/* The layer as whichever interface declares it */
 	UClass* Declaring = nullptr;
 	UFunction* Signature = nullptr;
 
@@ -3308,20 +2787,8 @@ void IAnimationBlueprintImporter::SettleInputPoses(UEdGraph* Layer) const {
 		}
 	}
 
-	/* A layer of its own is nothing to conform to, and nothing conforms it */
 	if (Signature == nullptr) return;
 
-	/* Which pose of the layer each node stands for.
-	 *
-	 * A node made from the class knows the pose it is (its name) and the layer it is taken into
-	 * (its graph), and that is all the class kept: which of the layer's poses it is, is the
-	 * editor's own bookkeeping and was never cooked. Left as it comes, that is INDEX_NONE.
-	 *
-	 * The compiler conforms every layer to the interface it came from, and finds the node standing
-	 * for each pose by that index alone. INDEX_NONE matches no pose, so the node it is looking for
-	 * is not there and it makes one named after the same parameter, so the layer ends up with
-	 * the node twice under the one name. Counted off the signature the way the schema counts it,
-	 * the node it is looking for is the node already there. */
 	const UEdGraphSchema_K2* Schema = GetDefault<UEdGraphSchema_K2>();
 
 	int32 Which = 0;
@@ -3337,16 +2804,12 @@ void IAnimationBlueprintImporter::SettleInputPoses(UEdGraph* Layer) const {
 
 		if (!UAnimationGraphSchema::IsPosePin(Type)) continue;
 
-		/* A node carrying no name and no order cannot be matched to a parameter, which is
-		 * every one of them before 4.23 */
 #if !UE4_22_BELOW
 		for (UAnimGraphNode_LinkedInputPose* One : Taking) {
 			if (One->Node.Name != Parameter->GetFName()) continue;
 
 			One->InputPoseIndex = Which;
 
-			/* Said the way the schema says it, so the node builds what it takes from the layer it
-			 * answers for rather than from what it was left holding */
 			One->FunctionReference.SetExternalMember(Layer->GetFName(), Declaring);
 			One->Modify();
 		}
@@ -3362,8 +2825,6 @@ void IAnimationBlueprintImporter::SettleCachedPoses() {
 
 		if (Borrowing == nullptr) continue;
 
-		/* Looked for in every graph, since the one that saved the pose is not the one borrowing it,
-		 * and a state machine keeps its nodes apart from the graph around it */
 		UAnimGraphNode_SaveCachedPose* Saved = nullptr;
 
 		for (FUObjectExportContainer* Held : AnimNodeContainers) {
@@ -3378,12 +2839,6 @@ void IAnimationBlueprintImporter::SettleCachedPoses() {
 			if (Saved != nullptr) break;
 		}
 
-		/* And it has to be a node that will still be there to answer.
-		 *
-		 * The compiler does not ask whether the saver is any good: it takes the node the borrower
-		 * is holding and reads its pins outright. One that was made and then cleared away answers
-		 * that with the editor. Left alone instead, the borrower has only the name which is what
-		 * the engine goes looking by, and it finds the right node itself. */
 		if (Saved != nullptr && (!IsValid(Saved) || Saved->Pins.Num() == 0 || Saved->GetGraph() == nullptr)) {
 			Saved = nullptr;
 		}
@@ -3407,27 +2862,16 @@ void IAnimationBlueprintImporter::SettleCachedPoses() {
 }
 
 void IAnimationBlueprintImporter::SettleAnimGetters() {
-	/* A getter is cooked as a plain call with the node it reads written in as a number.
-	 *
-	 * Which state machine, asset player, state or transition it asks about is not a pin anyone sets:
-	 * the compiler works it out from the node the getter was made for and writes the number in on
-	 * every compile. Brought back as a call, it keeps the number the original class had, and in the
-	 * class compiled here that number is some other node. The engine casts whatever it finds there to
-	 * a state machine without asking, and asks it for a state it has not got.
-	 *
-	 * So each call is put back as the getter, made for the node its number named in the original,
-	 * and the compiler numbers it again for the class it is in now. */
+	
 	TArray<UK2Node_CallFunction*> Calls;
 	FBlueprintEditorUtils::GetAllNodesOfClass(AnimBlueprint, Calls);
 
-	/* The getters are the native instance's own, and a getter says which class it was made from */
 	UClass* NativeClass = AnimBlueprint->ParentClass;
 
 	while (NativeClass != nullptr && !NativeClass->HasAnyClassFlags(CLASS_Native)) {
 		NativeClass = NativeClass->GetSuperClass();
 	}
 
-	/* A node made for this run, by the name the class gave its property */
 	auto FindMade = [this](const FString& Key) -> FUObjectExport* {
 		for (FUObjectExportContainer* Held : AnimNodeContainers) {
 			if (Held == nullptr) continue;
@@ -3443,14 +2887,13 @@ void IAnimationBlueprintImporter::SettleAnimGetters() {
 	int32 Settled = 0;
 
 	for (UK2Node_CallFunction* Call : Calls) {
-		/* Only a plain call, since a getter is one of these as well */
+		
 		if (Call == nullptr || Call->GetClass() != UK2Node_CallFunction::StaticClass()) continue;
 
 		UFunction* Function = Call->GetTargetFunction();
 
 		if (Function == nullptr || !Function->HasMetaData(TEXT("AnimGetter"))) continue;
 
-		/* The number written into a pin, or none where nothing was */
 		auto Said = [Call](const TCHAR* Named) -> int32 {
 			const UEdGraphPin* Pin = Call->FindPin(Named);
 
@@ -3466,14 +2909,12 @@ void IAnimationBlueprintImporter::SettleAnimGetters() {
 		UAnimGraphNode_Base* SourceNode = nullptr;
 		UAnimStateNodeBase* SourceStateNode = nullptr;
 
-		/* Numbered the way the class numbers its nodes, from the last property back */
 		if (bByNode) {
 			const int32 NodeIndex = FMath::Max(Said(TEXT("MachineIndex")), Said(TEXT("AssetPlayerIndex")));
 			const FUObjectExport* Made = ReversedNodesKeys.IsValidIndex(NodeIndex) ? FindMade(ReversedNodesKeys[NodeIndex]) : nullptr;
 
 			SourceNode = Made != nullptr ? Cast<UAnimGraphNode_Base>(Made->Object) : nullptr;
 
-			/* A state or transition is numbered within its machine, which the class lays out by name */
 			if (SourceNode != nullptr && (bByState || bByTransition)) {
 				UAnimGraphNode_StateMachine* StateMachine = Cast<UAnimGraphNode_StateMachine>(SourceNode);
 				int32 MachineIndex = INDEX_NONE;
@@ -3501,7 +2942,7 @@ void IAnimationBlueprintImporter::SettleAnimGetters() {
 							}
 						}
 					} else {
-						/* A transition is known by the two states it runs between */
+						
 						const TArray<TSharedPtr<FJsonValue>>* Transitions = nullptr;
 						const int32 TransitionIndex = Said(TEXT("TransitionIndex"));
 
@@ -3527,8 +2968,6 @@ void IAnimationBlueprintImporter::SettleAnimGetters() {
 			}
 		}
 
-		/* Left as the call where what it reads cannot be found, which is what it was before. Made
-		 * without its node, the getter fails the compile outright. */
 		if ((bByNode && SourceNode == nullptr) || ((bByState || bByTransition) && SourceStateNode == nullptr)) {
 			FImportIssues::Report(
 				EImportIssue::Data,
@@ -3553,7 +2992,6 @@ void IAnimationBlueprintImporter::SettleAnimGetters() {
 		Function->GetMetaData(TEXT("GetterContext")).ParseIntoArray(Getter->Contexts, TEXT("|"), true);
 		Getter->SetFromFunction(Function);
 
-		/* Titled the way the menu titles one, by what it reads */
 		const FText Title = Function->GetDisplayNameText();
 
 		if (SourceStateNode != nullptr) {
@@ -3569,7 +3007,6 @@ void IAnimationBlueprintImporter::SettleAnimGetters() {
 		Graph->AddNode(Getter, false, false);
 		Getter->AllocateDefaultPins();
 
-		/* Everything the call was wired to or set, carried across pin by pin */
 		const UEdGraphSchema* Schema = Graph->GetSchema();
 
 		for (UEdGraphPin* Old : Call->Pins) {
@@ -3596,8 +3033,6 @@ void IAnimationBlueprintImporter::SettleAnimGetters() {
 
 	UE_LOG(LogReflection, Display, TEXT("%d anim getter(s) put back as getters"), Settled);
 
-	/* The body was compiled before the calls were put back, so the class still holds the numbers
-	 * they came in with until it is compiled again */
 	CompileBlueprintGuarded(AnimBlueprint, EBlueprintCompileOptions::SkipGarbageCollection);
 }
 

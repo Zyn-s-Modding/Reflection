@@ -57,6 +57,7 @@
     "MovieSceneSegment": { "Fields": ["bAllowEmpty", "ID", "Impls", "Range"], "Why": "compiled evaluation data, which the sequence builds again when it is evaluated" },
     "SectionEvaluationDataTree": { "Fields": ["Tree"], "Why": "compiled evaluation data, which the sequence builds again when it is evaluated" },
     "MovieSceneEvalTemplatePtr": { "Fields": ["Data", "TypeName"], "Why": "compiled evaluation data, which the sequence builds again when it is evaluated" },
-    "MovieSceneTrackImplementationPtr": { "Fields": ["Data", "TypeName"], "Why": "compiled evaluation data, which the sequence builds again when it is evaluated" }
+    "MovieSceneTrackImplementationPtr": { "Fields": ["Data", "TypeName"], "Why": "compiled evaluation data, which the sequence builds again when it is evaluated" },
+    "MovieSceneEvaluationFieldEntityTree": { "Fields": ["SerializedData"], "Why": "compiled evaluation data, which the sequence builds again when it is evaluated" }
   }
 }
