@@ -1995,7 +1995,6 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 			? Expression.GetArray(TEXT("Values"))
 			: TArray<FUObjectJsonValueExport>();
 
-		if (Values.Num() == 0) return Value;
 
 		UK2Node_MakeArray* Node = AddNode<UK2Node_MakeArray>();
 
@@ -4910,6 +4909,32 @@ namespace {
 		for (const TPair<FString, TSharedPtr<FJsonValue>>& Field : Object->Values) PickedBy(Field.Value, Out);
 	}
 
+	bool FillsTemporaries(const FUObjectJsonValueExport& Statement) {
+		const FString Token = MacroReading::TokenOf(Statement);
+
+		if (Token == TEXT("EX_SetArray")) {
+			return Statement.Has(TEXT("AssigningProperty")) && MacroReading::ReadFrom(Statement.GetObject(TEXT("AssigningProperty"))).StartsWith(TEXT("K2Node_"));
+		}
+
+		if (Token != TEXT("EX_Context") && Token != TEXT("EX_Context_FailSilent") && Token != TEXT("EX_FinalFunction") && Token != TEXT("EX_VirtualFunction")) return false;
+
+		const FUObjectJsonValueExport Called = Statement.Has(TEXT("ContextExpression")) ? Statement.GetObject(TEXT("ContextExpression")) : Statement;
+
+		if (!Called.Has(TEXT("Parameters"))) return false;
+
+		for (const FUObjectJsonValueExport& Parameter : Called.GetArray(TEXT("Parameters"))) {
+			const FString Kind = MacroReading::TokenOf(Parameter);
+
+			if ((Kind == TEXT("EX_LocalVariable") || Kind == TEXT("EX_LocalOutVariable")) && MacroReading::ReadFrom(Parameter).StartsWith(TEXT("CallFunc_"))) {
+				const FString Named = MacroReading::ReadFrom(Parameter);
+
+				if (!Named.EndsWith(TEXT("_ReturnValue"))) return true;
+			}
+		}
+
+		return false;
+	}
+
 	void ArraysChanged(const TSharedPtr<FJsonValue>& Held, TArray<FString>& Out) {
 		static const TSet<FString> Changing = {
 			TEXT("Array_Add"), TEXT("Array_AddUnique"), TEXT("Array_Append"), TEXT("Array_Insert"),
@@ -5682,6 +5707,8 @@ int32 FBytecodeGraph::Build() {
 
 				if (Going == TEXT("EX_CallMath")) continue;
 
+				if (FillsTemporaries(Next)) continue;
+
 				if (Going == TEXT("EX_Jump") && Followed++ < 4) {
 					const int32 Landed = MacroReading::IndexOfAddress(Statements, Next.GetInteger(TEXT("CodeOffset"), -1));
 
@@ -5718,7 +5745,33 @@ int32 FBytecodeGraph::Build() {
 				const UClass* On = Owner.IsEmpty() ? nullptr : FindClassByType(Owner);
 				const FProperty* WrittenMember = On != nullptr && !Name.IsEmpty() ? On->FindPropertyByName(*Name) : nullptr;
 
-				if (WrittenMember != nullptr && WrittenMember->HasAnyPropertyFlags(CPF_Net)) {
+				bool bReplicated = WrittenMember != nullptr && WrittenMember->HasAnyPropertyFlags(CPF_Net);
+
+				if (!bReplicated) {
+					const FUObjectJsonValueExport Described = Member.Has(TEXT("Property")) ? Member.GetObject(TEXT("Property")) : Member;
+
+					bReplicated = Described.Has(TEXT("RepIndex"));
+
+					if (!bReplicated && Described.Has(TEXT("PropertyFlags"))) {
+						TArray<FString> Flags;
+						Described.GetString(TEXT("PropertyFlags")).ParseIntoArray(Flags, TEXT(" | "));
+
+						bReplicated = Flags.Contains(TEXT("Net"));
+					}
+				}
+
+				if (!bReplicated && Statements.IsValidIndex(Ahead + 1)) {
+					const FUObjectJsonValueExport& Marks = Statements[Ahead + 1];
+					const FUObjectJsonValueExport Marked = Marks.Has(TEXT("Function")) && Marks.JsonObject->HasTypedField<EJson::Object>(TEXT("Function")) ? Marks.GetObject(TEXT("Function")) : FUObjectJsonValueExport();
+
+					if (MacroReading::TokenOf(Marks) == TEXT("EX_CallMath") && Marked.JsonObject.IsValid() && Marked.GetString(TEXT("ObjectName")).EndsWith(TEXT(":MarkPropertyDirtyFromRepIndex'")) && Marks.Has(TEXT("Parameters"))) {
+						const TArray<FUObjectJsonValueExport> Given = Marks.GetArray(TEXT("Parameters"));
+
+						bReplicated = Given.Num() > 0 && MacroReading::NamedProperty(Given[0].GetObject(TEXT("Variable"))) == Flushed;
+					}
+				}
+
+				if (bReplicated) {
 					Ignored.Add(MacroReading::AddressOf(Statement));
 				}
 
@@ -5737,6 +5790,8 @@ int32 FBytecodeGraph::Build() {
 			const FString Going = MacroReading::TokenOf(Next);
 
 			if (Going == TEXT("EX_CallMath")) continue;
+
+			if (FillsTemporaries(Next)) continue;
 
 			if (Going == TEXT("EX_Jump") && Followed++ < 4) {
 				const int32 Landed = MacroReading::IndexOfAddress(Statements, Next.GetInteger(TEXT("CodeOffset"), -1));

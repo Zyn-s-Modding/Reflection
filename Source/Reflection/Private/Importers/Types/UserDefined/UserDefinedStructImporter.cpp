@@ -44,6 +44,16 @@ static const TMap<FString, EPinContainerType> ContainerTypeMap = {
 };
 
 UObject* IUserDefinedStructImporter::CreateAsset(UObject* CreatedAsset) {
+    if (UUserDefinedStruct* Standing = GetPackage() != nullptr ? FindObject<UUserDefinedStruct>(GetPackage(), *GetAssetName()) : nullptr) {
+        if (Standing->EditorData != nullptr) {
+            Standing->Modify();
+
+            FStructureEditorUtils::GetVarDesc(Standing).Empty();
+
+            return IImporter::CreateAsset(Standing);
+        }
+    }
+
     /* What FStructureEditorUtils::CreateUserDefinedStruct does, minus the placeholder bool it adds
      * on the way out. Adding that member compiles the struct and reinstances everything that
      * depends on it, all to describe a member the import removes again a moment later. */
@@ -60,6 +70,53 @@ UObject* IUserDefinedStructImporter::CreateAsset(UObject* CreatedAsset) {
 }
 
 bool IUserDefinedStructImporter::Import() {
+    TArray<TSharedPtr<FJsonObject>> Members;
+
+    for (const TSharedPtr<FJsonObject>& Held : { GetAssetExport(), GetAssetData() }) {
+        if (!Held.IsValid() || !Held->HasTypedField<EJson::Array>(TEXT("ChildProperties"))) continue;
+
+        for (const TSharedPtr<FJsonValue>& Property : Held->GetArrayField(TEXT("ChildProperties"))) {
+            {
+            	const TSharedPtr<FJsonObject> Described = Property->AsObject();
+            	if (Described.IsValid()) {
+	                Members.Add(Described);
+	            }
+            }
+        }
+
+        break;
+    }
+
+    if (Members.Num() == 0 && GetAssetExport().IsValid() && GetAssetExport()->HasTypedField<EJson::Array>(TEXT("Children"))) {
+        for (const TSharedPtr<FJsonValue>& Named : GetAssetExport()->GetArrayField(TEXT("Children"))) {
+            const FUObjectExport* Held = GetContainer()->GetExportByObjectPath(Named->AsObject());
+
+            if (Held == nullptr || !Held->IsJsonValid()) continue;
+
+            Members.Add(Held->JsonObject);
+        }
+    }
+
+    if (UUserDefinedStruct* Standing = GetPackage() != nullptr ? FindObject<UUserDefinedStruct>(GetPackage(), *GetAssetName()) : nullptr) {
+        const TArray<FStructVariableDescription>& Held = FStructureEditorUtils::GetVarDesc(Standing);
+
+        bool bSame = Standing->Status == UDSS_UpToDate && Held.Num() == Members.Num();
+
+        for (int32 At = 0; bSame && At < Members.Num(); ++At) {
+            const FEdGraphPinType Wanted = ResolvePropertyPinType(Members[At]);
+
+            bSame = Held[At].VarName.ToString() == Members[At]->GetStringField(TEXT("Name")) && Held[At].ToPinType() == Wanted;
+        }
+
+        if (bSame) {
+            UE_LOG(LogReflection, Display, TEXT("\"%s\" already holds the same members, so it is kept as it is and nothing that uses it is rebuilt"), *GetAssetName());
+
+            IImporter::CreateAsset(Standing);
+
+            return OnAssetCreation(Standing);
+        }
+    }
+
     UUserDefinedStruct* UserDefinedStruct = Create<UUserDefinedStruct>();
 
     if (UserDefinedStruct == nullptr) {
@@ -74,8 +131,7 @@ bool IUserDefinedStructImporter::Import() {
 
     GetObjectSerializer()->DeserializeObjectProperties(KeepPropertiesShared(GetAssetData(),
     {
-        "Guid",
-        "StructFlags"
+        "Guid"
     }), UserDefinedStruct);
 
     /* Struct Metadata [Editor Only Data] */
@@ -101,33 +157,13 @@ bool IUserDefinedStructImporter::Import() {
      * own. Looked for only the first way, a struct said the second comes out with nothing in it:
      * the editor marks it errored and says it is empty, and every graph that reads a member off it
      * reads off nothing. */
-    TArray<TSharedPtr<FJsonObject>> Members;
 
-    for (const TSharedPtr<FJsonObject>& Held : { GetAssetExport(), GetAssetData() }) {
-        if (!Held.IsValid() || !Held->HasTypedField<EJson::Array>(TEXT("ChildProperties"))) continue;
 
-        for (const TSharedPtr<FJsonValue>& Property : Held->GetArrayField(TEXT("ChildProperties"))) {
-            {
-            	const TSharedPtr<FJsonObject> Described = Property->AsObject();
-            	if (Described.IsValid()) {
-	                Members.Add(Described);
-	            }
-            }
-        }
 
-        break;
-    }
 
     /* Named rather than written out, in the order the struct declares them */
-    if (Members.Num() == 0 && GetAssetExport().IsValid() && GetAssetExport()->HasTypedField<EJson::Array>(TEXT("Children"))) {
-        for (const TSharedPtr<FJsonValue>& Named : GetAssetExport()->GetArrayField(TEXT("Children"))) {
-            const FUObjectExport* Held = GetContainer()->GetExportByObjectPath(Named->AsObject());
 
-            if (Held == nullptr || !Held->IsJsonValid()) continue;
 
-            Members.Add(Held->JsonObject);
-        }
-    }
 
     for (const TSharedPtr<FJsonObject>& Described : Members) {
         AddMemberToStruct(UserDefinedStruct, Described, MemberMetaData);

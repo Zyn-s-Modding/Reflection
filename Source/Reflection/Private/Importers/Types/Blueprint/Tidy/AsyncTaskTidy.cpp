@@ -9,6 +9,9 @@
 #include "EdGraph/EdGraph.h"
 #include "EdGraphSchema_K2.h"
 #include "K2Node_AddDelegate.h"
+#include "K2Node_AssignmentStatement.h"
+#include "K2Node_TemporaryVariable.h"
+
 /* Kept under the kismet editor's own nodes folder before 4.25 */
 #if __has_include("K2Node_AsyncAction.h")
 #include "K2Node_AsyncAction.h"
@@ -533,6 +536,54 @@ struct FAsyncTaskTidy final : FGraphTidy {
 				Graph->RemoveNode(Waits);
 
 				continue;
+			}
+
+			for (UEdGraphPin* Gives : TArray<UEdGraphPin*>(Waits->Pins)) {
+				if (Gives == nullptr || Gives->Direction != EGPD_Output || Gives->PinType.PinCategory == UEdGraphSchema_K2::PC_Exec) continue;
+
+				for (UEdGraphPin* Into : TArray<UEdGraphPin*>(Gives->LinkedTo)) {
+					UK2Node_AssignmentStatement* Assign = Into != nullptr ? Cast<UK2Node_AssignmentStatement>(Into->GetOwningNode()) : nullptr;
+
+					if (Assign == nullptr || Into != Assign->GetValuePin() || Assign->GetVariablePin() == nullptr || Assign->GetVariablePin()->LinkedTo.Num() != 1) continue;
+
+					UK2Node_TemporaryVariable* Local = Cast<UK2Node_TemporaryVariable>(Assign->GetVariablePin()->LinkedTo[0]->GetOwningNode());
+
+					if (Local == nullptr || Local->GetVariablePin() == nullptr) continue;
+
+					bool bOnlyWrite = true;
+
+					for (const UEdGraphPin* Reads : Local->GetVariablePin()->LinkedTo) {
+						const UK2Node_AssignmentStatement* Other = Reads != nullptr ? Cast<UK2Node_AssignmentStatement>(Reads->GetOwningNode()) : nullptr;
+
+						if (Other != nullptr && Other != Assign && Reads == Other->GetVariablePin()) bOnlyWrite = false;
+					}
+
+					if (!bOnlyWrite) continue;
+
+					for (UEdGraphPin* Reads : TArray<UEdGraphPin*>(Local->GetVariablePin()->LinkedTo)) {
+						if (Reads == nullptr || Reads->GetOwningNode() == Assign) continue;
+
+						Reads->BreakLinkTo(Local->GetVariablePin());
+						Gives->MakeLinkTo(Reads);
+					}
+
+					UEdGraphPin* Comes = Assign->GetExecPin();
+					UEdGraphPin* Goes = Assign->GetThenPin();
+
+					if (Comes != nullptr && Goes != nullptr) {
+						for (UEdGraphPin* From : TArray<UEdGraphPin*>(Comes->LinkedTo)) {
+							for (UEdGraphPin* To : Goes->LinkedTo) {
+								if (From != nullptr && To != nullptr) From->MakeLinkTo(To);
+							}
+						}
+					}
+
+					Assign->BreakAllNodeLinks();
+					Local->BreakAllNodeLinks();
+
+					Graph->RemoveNode(Assign);
+					Graph->RemoveNode(Local);
+				}
 			}
 
 			for (const TPair<FName, UK2Node_CustomEvent*>& Answer : Answers) {
