@@ -3448,7 +3448,11 @@ void FBytecodeGraph::Connect(UEdGraphPin* From, UEdGraphPin* To) {
 		Graph->RemoveNode(Node);
 	}
 
-	if (From->PinType.PinCategory == UEdGraphSchema_K2::PC_Wildcard && To->PinType.PinCategory != UEdGraphSchema_K2::PC_Wildcard) {
+	if (From->PinType.PinCategory == UEdGraphSchema_K2::PC_Wildcard && (To->PinType.PinCategory != UEdGraphSchema_K2::PC_Wildcard || To->PinType.PinSubCategoryObject.IsValid())) {
+		if (To->PinType.PinCategory == UEdGraphSchema_K2::PC_Wildcard && To->PinType.PinSubCategoryObject.IsValid()) {
+			To->PinType.PinCategory = UEdGraphSchema_K2::PC_Object;
+		}
+
 		From->PinType = To->PinType;
 
 		if (Schema->TryCreateConnection(From, To)) return;
