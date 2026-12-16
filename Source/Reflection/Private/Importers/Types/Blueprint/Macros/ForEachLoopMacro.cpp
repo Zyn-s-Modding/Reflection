@@ -39,7 +39,99 @@ struct FForEachLoopMacro final : FMacroPattern {
 
 		Inside.Add(Where);
 
-		if (!Carry() || !IsLet(TokenOf(Statements[Look]))) return false;
+		auto Writes = [](const FUObjectJsonValueExport& Statement) {
+			TArray<FString> Written;
+
+			const FString Token = TokenOf(Statement);
+
+			if (IsLet(Token)) {
+				const FString Into = WrittenTo(Statement);
+
+				if (Into.StartsWith(TEXT("CallFunc_"))) Written.Add(Into);
+
+				return Written;
+			}
+
+			if (Token == TEXT("EX_SetArray")) {
+				const FString Cleared = Statement.Has(TEXT("AssigningProperty")) ? ReadFrom(Statement.GetObject(TEXT("AssigningProperty"))) : FString();
+				const bool bEmpty = !Statement.Has(TEXT("Elements")) || Statement.GetArray(TEXT("Elements")).Num() == 0;
+
+				if (bEmpty && Cleared.StartsWith(TEXT("CallFunc_"))) Written.Add(Cleared);
+
+				return Written;
+			}
+
+			const FUObjectJsonValueExport Called = Statement.Has(TEXT("ContextExpression")) ? Statement.GetObject(TEXT("ContextExpression")) : Statement;
+
+			if (CallsTo(Called).IsEmpty() || !Called.Has(TEXT("Parameters"))) return Written;
+
+			for (const FUObjectJsonValueExport& Parameter : Called.GetArray(TEXT("Parameters"))) {
+				const FString Kind = TokenOf(Parameter);
+
+				if (Kind != TEXT("EX_LocalVariable") && Kind != TEXT("EX_LocalOutVariable")) continue;
+
+				const FString Named = ReadFrom(Parameter);
+
+				if (Named.StartsWith(TEXT("CallFunc_"))) Written.Add(Named);
+			}
+
+			return Written;
+		};
+
+		auto Evaluates = [&Statements, &Look, &Writes, &Index]() {
+			const FUObjectJsonValueExport& Statement = Statements[Look];
+			const FUObjectJsonValueExport Expression = IsLet(TokenOf(Statement)) ? Statement.GetObject(TEXT("Expression")) : Statement;
+			const FUObjectJsonValueExport Called = Expression.Has(TEXT("ContextExpression")) ? Expression.GetObject(TEXT("ContextExpression")) : Expression;
+
+			if (CallsTo(Called) == TEXT("Array_Length")) return false;
+
+			if (CallsTo(Called) == TEXT("Array_Get")) {
+				const TArray<FUObjectJsonValueExport> Got = Called.Has(TEXT("Parameters")) ? Called.GetArray(TEXT("Parameters")) : TArray<FUObjectJsonValueExport>();
+
+				if (Got.Num() < 2 || ReadFrom(Got[1]) == Index) return false;
+			}
+
+			return Writes(Statement).Num() > 0;
+		};
+
+		TArray<int32> Passed;
+
+		auto Pass = [&]() {
+			Passed.Reset();
+
+			while (Look != INDEX_NONE && Evaluates()) {
+				Passed.Add(Look);
+
+				TSet<int32> Ignored = Inside;
+
+				Ignored.Add(Where);
+
+				Where = NextInRun(Statements, Where, Ignored);
+				Look = Where == INDEX_NONE ? INDEX_NONE : IndexOfAddress(Statements, Where);
+			}
+
+			return Look != INDEX_NONE;
+		};
+
+		if (!Carry()) return false;
+
+		const int32 Measure = Where;
+
+		if (!Pass() || !IsLet(TokenOf(Statements[Look]))) return false;
+
+		const TArray<int32> Prelude = Passed;
+
+		TSet<FString> Evaluated;
+
+		for (const int32 Ahead : Prelude) {
+			Evaluated.Append(Writes(Statements[Ahead]));
+		}
+
+		auto Known = [&](const FUObjectJsonValueExport& Statement) {
+			const TArray<FString> Written = Writes(Statement);
+
+			return Written.Num() > 0 && !Written.ContainsByPredicate([&](const FString& One) { return !Evaluated.Contains(One); });
+		};
 
 		const FString Length = WrittenTo(Statements[Look]);
 		const FUObjectJsonValueExport Measuring = Statements[Look].GetObject(TEXT("Expression"));
@@ -111,16 +203,57 @@ struct FForEachLoopMacro final : FMacroPattern {
 			return ReadFrom(Got[2]);
 		};
 
-		for (int32 Body = Look; Raising != INDEX_NONE && Body < Raising; ++Body) {
-			const FString Element = ElementOf(Statements[Body]);
+		{
+			const FString First = ElementOf(Statements[Look]);
 
-			if (!Element.IsEmpty()) Out.Handouts.Add(Element, TEXT("Array Element"));
+			if (!First.IsEmpty()) Out.Handouts.Add(First, TEXT("Array Element"));
 		}
 
-		if (!ElementOf(Statements[Look]).IsEmpty()) {
-			Inside.Add(Where);
+		TSet<int32> Reevaluated;
 
-			if (!Carry()) return false;
+		for (int32 Body = 0; Raising != INDEX_NONE && Body < Statements.Num(); ++Body) {
+			const FString Element = ElementOf(Statements[Body]);
+
+			if (Element.IsEmpty()) continue;
+
+			Out.Handouts.Add(Element, TEXT("Array Element"));
+
+			if (!Evaluated.Contains(ReadFrom(Measured[0]))) continue;
+
+			for (int32 Before = Body - 1; Before >= 0; --Before) {
+				if (!Known(Statements[Before])) break;
+
+				Reevaluated.Add(Before);
+			}
+		}
+
+		{
+			const int32 BodyAt = Where;
+			const int32 BodyLook = Look;
+
+			const bool bReached = Pass() && !ElementOf(Statements[Look]).IsEmpty()
+				&& !Passed.ContainsByPredicate([&](const int32 Again) { return !Known(Statements[Again]); });
+
+			if (bReached) {
+				const FString First = ElementOf(Statements[Look]);
+
+				Out.Handouts.Add(First, TEXT("Array Element"));
+
+				for (const int32 Again : Passed) {
+					Inside.Add(AddressOf(Statements[Again]));
+
+					Out.Absorbed.Add(Again);
+
+					for (const FString& One : Writes(Statements[Again])) Out.ByReference.Add(One);
+				}
+
+				Inside.Add(Where);
+
+				if (!Carry()) return false;
+			} else {
+				Where = BodyAt;
+				Look = BodyLook;
+			}
 		}
 
 		Out.Leads.Add(TEXT("LoopBody"), Where);
@@ -136,11 +269,13 @@ struct FForEachLoopMacro final : FMacroPattern {
 
 		Inside.Add(Where);
 
-		if (!Carry() || Where != Compare) return false;
+		if (!Carry() || (Where != Compare && Where != Measure)) return false;
 
 		Out.Handouts.Add(Index, TEXT("Array Index"));
 
 		Out.Inputs.Add(TEXT("Array"), Measured[0]);
+
+		Out.Prelude = Prelude;
 
 		Out.First = At;
 		Out.Last = At;
@@ -153,6 +288,15 @@ struct FForEachLoopMacro final : FMacroPattern {
 			Out.Internal.Add(Which);
 
 			Out.Last = FMath::Max(Out.Last, Which);
+		}
+
+		for (const int32 Evaluation : Reevaluated) {
+			if (Prelude.Contains(Evaluation)) continue;
+
+			Out.Internal.Add(Evaluation);
+			Out.Absorbed.Add(Evaluation);
+
+			for (const FString& One : Writes(Statements[Evaluation])) Out.ByReference.Add(One);
 		}
 
 		return true;

@@ -2,6 +2,7 @@
 
 #include "Importers/Types/UserDefined/UserDefinedStructImporter.h"
 #include "Importers/Constructor/ImportIssues.h"
+#include "Engine/Compatibility.h"
 #include "EdGraphSchema_K2.h"
 
 #include "UserDefinedStructure/UserDefinedStructEditorData.h"
@@ -18,8 +19,13 @@ static const TMap<FString, const FName> PropertyCategoryMap = {
     {TEXT("ByteProperty"), TEXT("byte")},
     {TEXT("IntProperty"), TEXT("int")},
     {TEXT("Int64Property"), TEXT("int64")},
+#if ENGINE_UE5
     {TEXT("FloatProperty"), TEXT("real")},
     {TEXT("DoubleProperty"), TEXT("real")},
+#else
+    {TEXT("FloatProperty"), TEXT("float")},
+    {TEXT("DoubleProperty"), TEXT("float")},
+#endif
     {TEXT("StrProperty"), TEXT("string")},
     {TEXT("TextProperty"), TEXT("text")},
     {TEXT("NameProperty"), TEXT("name")},
@@ -396,9 +402,9 @@ FEdGraphPinType IUserDefinedStructImporter::ResolvePropertyPinType(const TShared
     }
 
     /* Special handling for some types */
-    if (Type == "DoubleProperty") {
+    if (ENGINE_UE5 && Type == "DoubleProperty") {
         ResolvedType.PinSubCategory = TEXT("double");
-    } else if (Type == "FloatProperty") {
+    } else if (ENGINE_UE5 && Type == "FloatProperty") {
         ResolvedType.PinSubCategory = TEXT("float");
     } else if (Type == "EnumProperty" || Type == "ByteProperty") {
         ResolvedType.PinSubCategoryObject = LoadObjectFromJsonReference(PropertyJsonObject, TEXT("Enum"));

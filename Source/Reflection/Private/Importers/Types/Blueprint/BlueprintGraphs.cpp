@@ -350,6 +350,93 @@ int32 FBlueprintGraphs::RemoveUnwrittenEvents(UEdGraph* EventGraph, const TSet<F
 	return Taken;
 }
 
+namespace {
+	bool Retyped(UK2Node_EditablePinBase* Node, const FName Named, const FEdGraphPinType& Type, const EEdGraphPinDirection Direction) {
+		for (TSharedPtr<FUserPinInfo>& Info : Node->UserDefinedPins) {
+			if (!Info.IsValid() || Info->PinName != Named) continue;
+
+			if (Info->PinType == Type) return false;
+
+			Info->PinType = Type;
+
+			return true;
+		}
+
+		Node->CreateUserDefinedPin(Named, Type, Direction);
+
+		return true;
+	}
+
+	bool Reorder(UK2Node_EditablePinBase* Node, const TArray<TSharedPtr<FJsonObject>>& Parameters) {
+		TArray<TSharedPtr<FUserPinInfo>> Sorted;
+
+		for (const TSharedPtr<FJsonObject>& Parameter : Parameters) {
+			const FName Named(*Parameter->GetStringField(TEXT("Name")));
+
+			for (const TSharedPtr<FUserPinInfo>& Info : Node->UserDefinedPins) {
+				if (Info.IsValid() && Info->PinName == Named && !Sorted.Contains(Info)) Sorted.Add(Info);
+			}
+		}
+
+		for (const TSharedPtr<FUserPinInfo>& Info : Node->UserDefinedPins) {
+			if (!Sorted.Contains(Info)) Sorted.Add(Info);
+		}
+
+		if (Sorted == Node->UserDefinedPins) return false;
+
+		Node->UserDefinedPins = Sorted;
+
+		return true;
+	}
+
+	bool Retype(UK2Node_EditablePinBase* Node, const TArray<TSharedPtr<FJsonObject>>& Parameters, const EEdGraphPinDirection Direction) {
+		if (Node == nullptr) return false;
+
+		bool bChanged = false;
+
+		for (const TSharedPtr<FJsonObject>& Parameter : Parameters) {
+			FEdGraphPinType Type;
+
+			if (!FBlueprintVariables::GetPinType(Parameter, Type)) continue;
+
+			PassedAs(Parameter, Type);
+
+			bChanged |= Retyped(Node, FName(*Parameter->GetStringField(TEXT("Name"))), Type, Direction);
+		}
+
+		bChanged |= Reorder(Node, Parameters);
+
+		if (bChanged) Node->ReconstructNode();
+
+		return bChanged;
+	}
+}
+
+int32 FBlueprintGraphs::Resign(UEdGraph* Graph, const TArray<TSharedPtr<FJsonValue>>& Declared) {
+	UK2Node_FunctionEntry* Entry = Graph != nullptr ? EntryOf(Graph) : nullptr;
+
+	if (Entry == nullptr || !Entry->IsEditable()) return 0;
+
+	TArray<TSharedPtr<FJsonObject>> Takes;
+	TArray<TSharedPtr<FJsonObject>> GivesBack;
+
+	ReadSignature(Declared, Takes, GivesBack);
+
+	int32 Changed = Retype(Entry, Takes, EGPD_Output) ? 1 : 0;
+
+	if (GivesBack.Num() > 0) {
+		if (UK2Node_FunctionResult* Result = FBlueprintEditorUtils::FindOrCreateFunctionResultNode(Entry)) {
+			Changed += Retype(Result, GivesBack, EGPD_Input) ? 1 : 0;
+		}
+	}
+
+	if (Changed > 0) {
+		UE_LOG(LogReflection, Display, TEXT("\"%s\" takes and gives back what it was cooked with again"), *Graph->GetName());
+	}
+
+	return Changed;
+}
+
 UK2Node* FBlueprintGraphs::MakeEvent(UBlueprint* Blueprint, UEdGraph* EventGraph, const FString& Name, const TArray<TSharedPtr<FJsonValue>>& Declared) {
 	if (Blueprint == nullptr || EventGraph == nullptr || Name.IsEmpty()) return nullptr;
 
@@ -364,7 +451,6 @@ UK2Node* FBlueprintGraphs::MakeEvent(UBlueprint* Blueprint, UEdGraph* EventGraph
 		for (const TSharedPtr<FJsonObject>& Parameter : Takes) {
 			const FName Named(*Parameter->GetStringField(TEXT("Name")));
 
-			if (Event->FindPin(Named, EGPD_Output) != nullptr) continue;
 
 			FEdGraphPinType Type;
 
@@ -372,53 +458,119 @@ UK2Node* FBlueprintGraphs::MakeEvent(UBlueprint* Blueprint, UEdGraph* EventGraph
 
 			PassedAs(Parameter, Type);
 
+			if (const UEdGraphPin* Held = Event->FindPin(Named, EGPD_Output)) {
+				if (Held->PinType == Type) continue;
+
+				bool bOwn = false;
+
+				for (TSharedPtr<FUserPinInfo>& Info : Event->UserDefinedPins) {
+					if (Info.IsValid() && Info->PinName == Named) {
+						Info->PinType = Type;
+						bOwn = true;
+					}
+				}
+
+				bAdded = bAdded || bOwn;
+
+				continue;
+			}
+
 			Event->UserDefinedPins.RemoveAll([&Named](const TSharedPtr<FUserPinInfo>& Info) { return Info.IsValid() && Info->PinName == Named; });
 			Event->CreateUserDefinedPin(Named, Type, EGPD_Output);
 
 			bAdded = true;
 		}
 
+		{
+			TArray<TSharedPtr<FUserPinInfo>> Sorted;
+
+			for (const TSharedPtr<FJsonObject>& Parameter : Takes) {
+				const FName Named(*Parameter->GetStringField(TEXT("Name")));
+
+				for (const TSharedPtr<FUserPinInfo>& Info : Event->UserDefinedPins) {
+					if (Info.IsValid() && Info->PinName == Named && !Sorted.Contains(Info)) Sorted.Add(Info);
+				}
+			}
+
+			for (const TSharedPtr<FUserPinInfo>& Info : Event->UserDefinedPins) {
+				if (!Sorted.Contains(Info)) Sorted.Add(Info);
+			}
+
+			if (Sorted != Event->UserDefinedPins) {
+				Event->UserDefinedPins = Sorted;
+				bAdded = true;
+			}
+		}
+
 		return bAdded;
 	};
 
-	for (UEdGraphNode* Node : EventGraph->Nodes) {
+	const UFunction* Declares = Blueprint->ParentClass != nullptr ? Blueprint->ParentClass->FindFunctionByName(*Name) : nullptr;
+
+	for (const FBPInterfaceDescription& Implemented : Blueprint->ImplementedInterfaces) {
+		if (Declares != nullptr) break;
+
+		const UClass* Interface = Implemented.Interface;
+
+		Declares = Interface != nullptr ? Interface->FindFunctionByName(FName(*Name)) : nullptr;
+	}
+
+	const auto Overriding = [&]() {
+		UK2Node_Event* Event = Place<UK2Node_Event>(EventGraph);
+
+		Event->EventReference.SetExternalMember(FName(*Name), Declares->GetOwnerClass());
+		Event->bOverrideFunction = true;
+
+		Event->AllocateDefaultPins();
+
+		return Event;
+	};
+
+	const TArray<UEdGraphNode*> Standing = EventGraph->Nodes;
+
+	for (UEdGraphNode* Node : Standing) {
 		UK2Node_Event* Event = Cast<UK2Node_Event>(Node);
 
 		if (Event == nullptr || CalledBy(Event) != FName(*Name)) continue;
 
-		if (UK2Node_CustomEvent* Custom = Cast<UK2Node_CustomEvent>(Event)) {
+		UK2Node_CustomEvent* Custom = Cast<UK2Node_CustomEvent>(Event);
+
+		if (Custom != nullptr && Declares != nullptr) {
+			UK2Node_Event* Proper = Overriding();
+
+			Proper->NodePosX = Custom->NodePosX;
+			Proper->NodePosY = Custom->NodePosY;
+
+			for (UEdGraphPin* Pin : Custom->Pins) {
+				if (Pin == nullptr || Pin->LinkedTo.Num() == 0) continue;
+
+				UEdGraphPin* Same = Proper->FindPin(Pin->PinName, Pin->Direction);
+
+				if (Same == nullptr) continue;
+
+				const TArray<UEdGraphPin*> Links = Pin->LinkedTo;
+
+				for (UEdGraphPin* Link : Links) {
+					Pin->BreakLinkTo(Link);
+					Same->MakeLinkTo(Link);
+				}
+			}
+
+			EventGraph->RemoveNode(Custom);
+
+			UE_LOG(LogReflection, Display, TEXT("custom event \"%s\" now overrides what \"%s\" declares"), *Name, *GetNameSafe(Declares->GetOwnerClass()));
+
+			return Proper;
+		}
+
+		if (Custom != nullptr) {
 			if (GiveParameters(Custom)) Custom->ReconstructNode();
 		}
 
 		return Event;
 	}
 
-	if (const UFunction* Declares = Blueprint->ParentClass != nullptr ? Blueprint->ParentClass->FindFunctionByName(*Name) : nullptr) {
-		UK2Node_Event* Event = Place<UK2Node_Event>(EventGraph);
-
-		Event->EventReference.SetExternalMember(FName(*Name), Declares->GetOwnerClass());
-		Event->bOverrideFunction = true;
-
-		Event->AllocateDefaultPins();
-
-		return Event;
-	}
-
-	for (const FBPInterfaceDescription& Implemented : Blueprint->ImplementedInterfaces) {
-		const UClass* Interface = Implemented.Interface;
-		const UFunction* Declares = Interface != nullptr ? Interface->FindFunctionByName(FName(*Name)) : nullptr;
-
-		if (Declares == nullptr) continue;
-
-		UK2Node_Event* Event = Place<UK2Node_Event>(EventGraph);
-
-		Event->EventReference.SetExternalMember(FName(*Name), Declares->GetOwnerClass());
-		Event->bOverrideFunction = true;
-
-		Event->AllocateDefaultPins();
-
-		return Event;
-	}
+	if (Declares != nullptr) return Overriding();
 
 	UK2Node_CustomEvent* Event = Place<UK2Node_CustomEvent>(EventGraph);
 
@@ -436,7 +588,13 @@ UEdGraph* FBlueprintGraphs::MakeDispatcher(UBlueprint* Blueprint, const FString&
 	if (Blueprint == nullptr || Name.IsEmpty()) return nullptr;
 
 	for (UEdGraph* Kept : Blueprint->DelegateSignatureGraphs) {
-		if (Kept != nullptr && Kept->GetName() == Name) return Kept;
+		if (Kept != nullptr && Kept->GetName() == Name) {
+			if (Resign(Kept, Declared) > 0) {
+				FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+			}
+
+			return Kept;
+		}
 	}
 
 	if (FBlueprintEditorUtils::FindNewVariableIndex(Blueprint, FName(*Name)) == INDEX_NONE) {

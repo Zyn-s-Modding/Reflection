@@ -237,6 +237,34 @@ namespace {
 		return true;
 	}
 
+	TSharedPtr<FJsonObject> PropertyNamed(const TSharedPtr<FJsonObject>& Object, const FString& Name, const int32 Depth = 0) {
+		if (!Object.IsValid() || Depth > 32) return nullptr;
+
+		const TSharedPtr<FJsonObject>* Held = nullptr;
+
+		if (Object->TryGetObjectField(TEXT("Property"), Held) && Held != nullptr && (*Held).IsValid() && (*Held)->HasField(TEXT("Type"))) {
+			FString Called;
+
+			if ((*Held)->TryGetStringField(TEXT("Name"), Called) && Called == Name) return *Held;
+		}
+
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& Field : Object->Values) {
+			if (!Field.Value.IsValid()) continue;
+
+			if (Field.Value->Type == EJson::Object) {
+				if (TSharedPtr<FJsonObject> Found = PropertyNamed(Field.Value->AsObject(), Name, Depth + 1)) return Found;
+			} else if (Field.Value->Type == EJson::Array) {
+				for (const TSharedPtr<FJsonValue>& One : Field.Value->AsArray()) {
+					if (!One.IsValid() || One->Type != EJson::Object) continue;
+
+					if (TSharedPtr<FJsonObject> Found = PropertyNamed(One->AsObject(), Name, Depth + 1)) return Found;
+				}
+			}
+		}
+
+		return nullptr;
+	}
+
 	bool TypeOfPointer(const FUObjectJsonValueExport& Pointer, FEdGraphPinType& OutType, FUObjectExportContainer* Container) {
 		if (!Pointer.JsonObject.IsValid()) return false;
 
@@ -2900,6 +2928,8 @@ UK2Node* FBytecodeGraph::PlaceCall(const FUObjectJsonValueExport& Expression, UE
 
 		const UClass* On = Target != nullptr ? Cast<UClass>(Target->PinType.PinSubCategoryObject.Get()) : Against;
 
+		if (On == nullptr && Target != nullptr && Target->PinType.PinCategory == UEdGraphSchema_K2::PC_Wildcard) On = Against;
+
 		if (const UBlueprint* Own = On == nullptr && Graph != nullptr ? Graph->GetTypedOuter<UBlueprint>() : nullptr) {
 			On = Own->SkeletonGeneratedClass != nullptr ? Own->SkeletonGeneratedClass : Own->GeneratedClass;
 
@@ -3188,6 +3218,25 @@ UK2Node* FBytecodeGraph::PlaceCall(const FUObjectJsonValueExport& Expression, UE
 			continue;
 		}
 
+		if (Pin == nullptr && Value.Has(TEXT("Variable")) && Function->HasMetaData(FBlueprintMetadata::MD_ExpandEnumAsExecs)) {
+			TArray<FString> Spread;
+			Function->GetMetaData(FBlueprintMetadata::MD_ExpandEnumAsExecs).ParseIntoArray(Spread, TEXT(","), true);
+
+			const UEnum* Enum = nullptr;
+
+			if (const FEnumProperty* AsEnum = CastField<FEnumProperty>(Parameter)) Enum = AsEnum->GetEnum();
+			else if (const FByteProperty* AsByte = CastField<FByteProperty>(Parameter)) Enum = AsByte->Enum;
+
+			const FString Named = MacroReading::NamedProperty(Value.GetObject(TEXT("Variable")));
+
+			if (Enum != nullptr && !Named.IsEmpty() && Parameter->HasAnyPropertyFlags(CPF_OutParm)
+			 && Spread.ContainsByPredicate([Parameter](const FString& One) { return One.TrimStartAndEnd() == Parameter->GetName(); })) {
+				Expanded.Add(Named, TPair<TWeakObjectPtr<UK2Node>, const UEnum*>(Node, Enum));
+
+				continue;
+			}
+		}
+
 		if (Pin == nullptr) {
 			UE_LOG(LogReflectionBytecode, Display, TEXT("\"%s\" takes \"%s\", which \"%s\" has no pin for"),
 				*Function->GetName(), *Parameter->GetName(), *Node->GetName());
@@ -3304,6 +3353,88 @@ UK2Node* FBytecodeGraph::PlaceCall(const FUObjectJsonValueExport& Expression, UE
 	return Node;
 }
 
+void FBytecodeGraph::SettleWildcards() {
+	if (Graph == nullptr) return;
+
+	const auto IsLoose = [](const UEdGraphPin* Pin) {
+		return Pin != nullptr && Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Wildcard;
+	};
+
+	const auto IsFedTyped = [&IsLoose](const UEdGraphPin* Pin) {
+		return Pin != nullptr && Pin->LinkedTo.Num() > 0 && Pin->LinkedTo[0] != nullptr && !IsLoose(Pin->LinkedTo[0]);
+	};
+
+	int32 Settled = 0;
+
+	for (int32 Round = 0; Round < 6; ++Round) {
+		bool bMoved = false;
+
+		const TArray<UEdGraphNode*> Nodes = Graph->Nodes;
+
+		for (UEdGraphNode* Node : Nodes) {
+			if (UK2Node_MacroInstance* Macro = Cast<UK2Node_MacroInstance>(Node)) {
+				for (UEdGraphPin* Pin : Macro->Pins) {
+					if (!IsLoose(Pin) || Pin->Direction != EGPD_Input || !IsFedTyped(Pin)) continue;
+
+					Macro->NotifyPinConnectionListChanged(Pin);
+
+					bMoved = bMoved || !IsLoose(Pin);
+
+					break;
+				}
+
+				for (UEdGraphPin* Pin : Macro->Pins) {
+					if (!IsLoose(Pin) || Pin->Direction != EGPD_Output || Pin->LinkedTo.Num() == 0) continue;
+
+					if (Macro->ResolvedWildcardType.PinCategory != NAME_None && Macro->ResolvedWildcardType.PinCategory != UEdGraphSchema_K2::PC_Wildcard) {
+						Macro->ReconstructNode();
+
+						bMoved = true;
+
+						break;
+					}
+				}
+
+				continue;
+			}
+
+			if (UK2Node_CallFunction* Call = Cast<UK2Node_CallFunction>(Node)) {
+				for (UEdGraphPin* Pin : Call->Pins) {
+					if (!IsLoose(Pin) || !IsFedTyped(Pin)) continue;
+
+					Call->NotifyPinConnectionListChanged(Pin);
+
+					if (!IsLoose(Pin)) {
+						Settled++;
+						bMoved = true;
+					}
+				}
+
+				continue;
+			}
+
+			if (UK2Node_DynamicCast* Casting = Cast<UK2Node_DynamicCast>(Node)) {
+				UEdGraphPin* Source = Casting->GetCastSourcePin();
+
+				if (IsLoose(Source) && IsFedTyped(Source)) {
+					Casting->NotifyPinConnectionListChanged(Source);
+
+					if (!IsLoose(Source)) {
+						Settled++;
+						bMoved = true;
+					}
+				}
+			}
+		}
+
+		if (!bMoved) break;
+	}
+
+	if (Settled > 0) {
+		UE_LOG(LogReflectionBytecode, Display, TEXT("\"%s\": %d pin(s) took the type of what feeds them"), *Graph->GetName(), Settled);
+	}
+}
+
 void FBytecodeGraph::RemoveCallsWithMissingInputs() {
 	const UBlueprint* Blueprint = Graph->GetTypedOuter<UBlueprint>();
 	const UClass* SelfClass = Blueprint != nullptr ? Blueprint->GeneratedClass : nullptr;
@@ -3332,8 +3463,9 @@ void FBytecodeGraph::RemoveCallsWithMissingInputs() {
 					&& !Function->HasAnyFunctionFlags(FUNC_Static) && Owner != nullptr && SelfClass != nullptr
 					&& !SelfClass->IsChildOf(Owner) && !SelfClass->ImplementsInterface(Owner);
 				const FProperty* Parameter = FindFProperty<FProperty>(Function, Pin->PinName);
+				const bool bGivenConstant = Parameter != nullptr && Parameter->HasAnyPropertyFlags(CPF_ConstParm) && !Pin->DefaultValue.IsEmpty();
 				if (bMissingTarget || (Parameter != nullptr && Parameter->HasAnyPropertyFlags(CPF_ReferenceParm)
-					&& !IsOptionalParameter(Function, Parameter))) {
+					&& !IsOptionalParameter(Function, Parameter) && !bGivenConstant)) {
 					Missing = Pin;
 					break;
 				}
@@ -3378,7 +3510,57 @@ void FBytecodeGraph::RemoveCallsWithMissingInputs() {
 	} while (bRemovedCall);
 
 	for (UK2Node_CreateDelegate* Node : CreatedDelegates) {
-		const UEdGraphPin* Output = Node->GetDelegateOutPin();
+		UEdGraphPin* Output = Node->GetDelegateOutPin();
+
+		if (Output != nullptr && Output->LinkedTo.Num() > 0 && Graph->Nodes.Contains(Node)) {
+			const UEdGraphPin* Object = Node->GetObjectInPin();
+
+			bool bItself = Object == nullptr || Object->LinkedTo.Num() == 0;
+
+			if (Object != nullptr && Object->LinkedTo.Num() == 1 && Object->LinkedTo[0] != nullptr) {
+				bItself = Object->LinkedTo[0]->GetOwningNode()->IsA<UK2Node_Self>();
+			}
+
+			UK2Node_Event* Event = nullptr;
+
+			if (bItself && Node->GetFunctionName() != NAME_None) {
+				for (UEdGraphNode* One : Graph->Nodes) {
+					UK2Node_Event* Candidate = Cast<UK2Node_Event>(One);
+
+					if (Candidate != nullptr && Candidate->GetFunctionName() == Node->GetFunctionName()) {
+						Event = Candidate;
+
+						break;
+					}
+				}
+			}
+
+			UEdGraphPin* BoundFrom = Event != nullptr ? Event->FindPin(UK2Node_Event::DelegateOutputName, EGPD_Output) : nullptr;
+
+			if (BoundFrom != nullptr) {
+				const TArray<UEdGraphPin*> Takers = Output->LinkedTo;
+
+				UEdGraphNode* Itself = Object != nullptr && Object->LinkedTo.Num() == 1 ? Object->LinkedTo[0]->GetOwningNode() : nullptr;
+
+				Node->BreakAllNodeLinks();
+				Graph->RemoveNode(Node);
+
+				if (Itself != nullptr && !Itself->Pins.ContainsByPredicate([](const UEdGraphPin* Pin) { return Pin != nullptr && Pin->LinkedTo.Num() > 0; })) {
+					Graph->RemoveNode(Itself);
+				}
+
+				for (UEdGraphPin* Taker : Takers) {
+					if (Taker != nullptr && !GetDefault<UEdGraphSchema_K2>()->TryCreateConnection(BoundFrom, Taker)) {
+						BoundFrom->MakeLinkTo(Taker);
+					}
+				}
+
+				UE_LOG(LogReflectionBytecode, Display, TEXT("\"%s\" is bound straight from its event"), *Event->GetFunctionName().ToString());
+
+				continue;
+			}
+		}
+
 		if (Output != nullptr && Output->LinkedTo.Num() == 0) {
 			Node->BreakAllNodeLinks();
 			Graph->RemoveNode(Node);
@@ -3461,6 +3643,59 @@ void FBytecodeGraph::ApplyLiteral(UEdGraphPin* Pin, const FString& Literal) {
 	}
 
 	const FString Refused = Schema->IsPinDefaultValid(Pin, Value, nullptr, FText::GetEmpty());
+
+	if (!Refused.IsEmpty() && Pin->Direction == EGPD_Input && Pin->PinType.bIsReference && Category == UEdGraphSchema_K2::PC_Struct) {
+		const UScriptStruct* Kind = Cast<UScriptStruct>(Pin->PinType.PinSubCategoryObject.Get());
+
+		FName Making = NAME_None;
+
+		if (Kind == TBaseStructure<FTransform>::Get()) Making = GET_FUNCTION_NAME_CHECKED(UKismetMathLibrary, MakeTransform);
+		else if (Kind == TBaseStructure<FVector>::Get()) Making = GET_FUNCTION_NAME_CHECKED(UKismetMathLibrary, MakeVector);
+		else if (Kind == TBaseStructure<FRotator>::Get()) Making = GET_FUNCTION_NAME_CHECKED(UKismetMathLibrary, MakeRotator);
+
+		UFunction* Maker = Making.IsNone() ? nullptr : UKismetMathLibrary::StaticClass()->FindFunctionByName(Making);
+
+		if (Maker != nullptr) {
+			UEdGraphNode* Owner = Pin->GetOwningNode();
+			UEdGraph* Graph = Owner->GetGraph();
+
+			UK2Node_CallFunction* Node = NewObject<UK2Node_CallFunction>(Graph);
+
+			Graph->AddNode(Node, false, false);
+
+			Node->CreateNewGuid();
+			Node->SetFromFunction(Maker);
+			Node->PostPlacedNewNode();
+			Node->AllocateDefaultPins();
+			Node->NodePosX = Owner->NodePosX - 320;
+			Node->NodePosY = Owner->NodePosY + 160;
+
+			TArray<FString> Parts;
+			Value.ParseIntoArray(Parts, Kind == TBaseStructure<FTransform>::Get() ? TEXT("|") : TEXT(","), true);
+
+			const auto Put = [Node, Schema](const TCHAR* Named, const FString& Given) {
+				if (UEdGraphPin* Into = Node->FindPin(Named, EGPD_Input)) Schema->TrySetDefaultValue(*Into, Given);
+			};
+
+			if (Kind == TBaseStructure<FTransform>::Get() && Parts.Num() == 3) {
+				Put(TEXT("Location"), Parts[0]);
+				Put(TEXT("Rotation"), Parts[1]);
+				Put(TEXT("Scale"), Parts[2]);
+			} else if (Kind == TBaseStructure<FVector>::Get() && Parts.Num() == 3) {
+				Put(TEXT("X"), Parts[0]);
+				Put(TEXT("Y"), Parts[1]);
+				Put(TEXT("Z"), Parts[2]);
+			} else if (Kind == TBaseStructure<FRotator>::Get() && Parts.Num() == 3) {
+				Put(TEXT("Pitch"), Parts[0]);
+				Put(TEXT("Yaw"), Parts[1]);
+				Put(TEXT("Roll"), Parts[2]);
+			}
+
+			if (Schema->TryCreateConnection(Node->GetReturnValuePin(), Pin)) return;
+
+			Graph->RemoveNode(Node);
+		}
+	}
 
 	if (!Refused.IsEmpty()) {
 		UE_LOG(LogReflectionBytecode, Warning, TEXT("pin \"%s\" on \"%s\" in %s (%s) would not take \"%s\": %s"), *Pin->PinName.ToString(), *Pin->GetOwningNode()->GetName(), *GetNameSafe(Pin->GetOwningNode()->GetTypedOuter<UBlueprint>()), *Category.ToString(), *Value, *Refused);
@@ -3545,6 +3780,13 @@ void FBytecodeGraph::Connect(UEdGraphPin* From, UEdGraphPin* To) {
 	};
 
 	if (CastInto()) return;
+
+	if (From->PinType.PinCategory == UEdGraphSchema_K2::PC_Wildcard && To->PinType.PinCategory == UEdGraphSchema_K2::PC_Wildcard
+		&& From->Direction != To->Direction && !From->LinkedTo.Contains(To)) {
+		From->MakeLinkTo(To);
+
+		return;
+	}
 
 	const bool bToTyped = To->PinType.PinCategory != UEdGraphSchema_K2::PC_Wildcard || To->PinType.PinSubCategoryObject.IsValid();
 
@@ -3682,14 +3924,25 @@ bool FBytecodeGraph::FillStruct(const FUObjectJsonValueExport& Statement, const 
 
 	Named = MemberAsThisBuildNamesIt(Kind, Named);
 
-	const FString Into = MacroReading::NamedProperty(Variable.GetObject(TEXT("StructExpression")).GetObject(TEXT("Variable")));
 
-	if (Into.IsEmpty()) return false;
 
 	const FUObjectJsonValueExport Holder = Variable.GetObject(TEXT("StructExpression"));
 	const FString HeldThrough = MacroReading::TokenOf(Holder);
 
-	if (HasLocal(Into) || Handouts.Contains(Into) || HeldThrough == TEXT("EX_InstanceVariable")) {
+	const bool bThrough = HeldThrough == TEXT("EX_Context") || HeldThrough == TEXT("EX_Context_FailSilent");
+
+	FString Into = MacroReading::NamedProperty(Holder.GetObject(TEXT("Variable")));
+
+	if (Into.IsEmpty() && bThrough) {
+		const FString Upon = MacroReading::NamedProperty(Holder.GetObject(TEXT("ObjectExpression")).GetObject(TEXT("Variable")));
+		const FString Reached = MacroReading::NamedProperty(Holder.GetObject(TEXT("ContextExpression")).GetObject(TEXT("Variable")));
+
+		if (!Reached.IsEmpty()) Into = Upon + TEXT(".") + Reached;
+	}
+
+	if (Into.IsEmpty()) return false;
+
+	if (HasLocal(Into) || Handouts.Contains(Into) || HeldThrough == TEXT("EX_InstanceVariable") || bThrough) {
 		UK2Node_SetFieldsInStruct* Setting = nullptr;
 
 		{
@@ -3700,7 +3953,7 @@ bool FBytecodeGraph::FillStruct(const FUObjectJsonValueExport& Statement, const 
 		}
 
 		if (Setting == nullptr) {
-			const FValue Kept = ReadVariable(Holder);
+			const FValue Kept = bThrough ? Read(Holder) : ReadVariable(Holder);
 
 			if (Kept.Pin == nullptr) return false;
 
@@ -3809,6 +4062,41 @@ bool FBytecodeGraph::Place(const FUObjectJsonValueExport& Statement) {
 	if (!Statement.Has(TEXT("Token"))) return false;
 
 	const FString Token = Statement.GetString(TEXT("Token"));
+
+	if (Token == TEXT("EX_LetBool") && Expanded.Num() > 0) {
+		const FUObjectJsonValueExport Compared = Statement.GetObject(TEXT("Expression"));
+		const TArray<FUObjectJsonValueExport> Sides = Compared.Has(TEXT("Parameters")) ? Compared.GetArray(TEXT("Parameters")) : TArray<FUObjectJsonValueExport>();
+
+		const TPair<TWeakObjectPtr<UK2Node>, const UEnum*>* Spread = Sides.Num() == 2 ? Expanded.Find(MacroReading::ReadFrom(Sides[0])) : nullptr;
+
+		if (Spread != nullptr && Spread->Key.IsValid() && Spread->Value != nullptr
+		 && MacroReading::CallsTo(Compared) == TEXT("NotEqual_ByteByte") && MacroReading::TokenOf(Sides[1]) == TEXT("EX_ByteConst")) {
+			const int64 Entry = Sides[1].GetInteger(TEXT("Value"), INDEX_NONE);
+			const FString Called = Spread->Value->GetNameStringByValue(Entry);
+
+			UEdGraphPin* Way = Called.IsEmpty() ? nullptr : Spread->Key->FindPin(*Called, EGPD_Output);
+
+			if (Way != nullptr && Way->PinType.PinCategory == UEdGraphSchema_K2::PC_Exec) {
+				Expanding.Add(MacroReading::WrittenTo(Statement), Way);
+
+				return true;
+			}
+		}
+	}
+
+	if ((Token == TEXT("EX_JumpIfNot") || Token == TEXT("EX_PopExecutionFlowIfNot")) && Expanding.Num() > 0) {
+		if (UEdGraphPin* const* Way = Expanding.Find(MacroReading::ReadFrom(Statement.GetObject(TEXT("BooleanExpression"))))) {
+			if (Flow != nullptr && *Way != nullptr && Flow->GetOwningNode() == (*Way)->GetOwningNode()) Flow = nullptr;
+
+			if (Token == TEXT("EX_JumpIfNot") && *Way != nullptr) {
+				Jumps.Add(MakeTuple(*Way, Statement.GetInteger(TEXT("CodeOffset"), -1)));
+			}
+
+			Placed++;
+
+			return true;
+		}
+	}
 
 	if (Token == TEXT("EX_Let") || Token == TEXT("EX_LetBool") || Token == TEXT("EX_LetObj") || Token == TEXT("EX_LetWeakObjPtr") || Token == TEXT("EX_LetDelegate") || Token == TEXT("EX_LetMulticastDelegate")) {
 		const FUObjectJsonValueExport Variable = Statement.GetObject(TEXT("Variable"));
@@ -4969,6 +5257,15 @@ void FBytecodeGraph::FindMacros() {
 				Skipped.Add(Inside);
 			}
 
+			for (const int32 Ahead : Match.Prelude) {
+				Skipped.Add(Ahead);
+				Passable.Add(Ahead);
+			}
+
+			for (const int32 Again : Match.Absorbed) {
+				Passable.Add(Again);
+			}
+
 			for (const TPair<FString, FName>& Handout : Match.Handouts) {
 				Owned.Add(Handout.Key);
 			}
@@ -5022,6 +5319,39 @@ void FBytecodeGraph::MakeMacros() {
 
 		Node->SetMacroGraph(Definition);
 		Node->AllocateDefaultPins();
+
+		for (const TPair<FString, FName>& Handout : Match.Value.Handouts) {
+			if (Handout.Value != TEXT("Array Element")) continue;
+
+			TSharedPtr<FJsonObject> Described;
+
+			for (const FUObjectJsonValueExport& Statement : Statements) {
+				Described = PropertyNamed(Statement.JsonObject, Handout.Key);
+
+				if (Described.IsValid()) break;
+			}
+
+			FEdGraphPinType Element;
+
+			if (!Described.IsValid() || !TypeOfProperty(FUObjectJsonValueExport(Described), Element, Container)) continue;
+			if (Element.PinCategory == NAME_None || Element.PinCategory == UEdGraphSchema_K2::PC_Wildcard || Element.IsContainer()) continue;
+
+			Node->ResolvedWildcardType = Element;
+
+			for (UEdGraphPin* Pin : Node->Pins) {
+				if (Pin == nullptr || Pin->PinType.PinCategory != UEdGraphSchema_K2::PC_Wildcard) continue;
+
+				Pin->PinType.PinCategory = Element.PinCategory;
+				Pin->PinType.PinSubCategory = Element.PinSubCategory;
+				Pin->PinType.PinSubCategoryObject = Element.PinSubCategoryObject;
+				Pin->PinType.PinSubCategoryMemberReference = Element.PinSubCategoryMemberReference;
+			}
+
+			UE_LOG(LogReflectionBytecode, Display, TEXT("%s hands out a %s, so it is typed before anything is linked to it"),
+				Match.Value.Pattern->GetName(), Element.PinSubCategoryObject.IsValid() ? *Element.PinSubCategoryObject->GetName() : *Element.PinCategory.ToString());
+
+			break;
+		}
 
 		for (const TPair<FString, FName>& Handout : Match.Value.Handouts) {
 			if (UEdGraphPin* Pin = MacroPin(Node, Handout.Value, EGPD_Output)) {
@@ -5093,6 +5423,7 @@ bool FBytecodeGraph::PlaceMacro(const FMacroMatch& Match) {
 
 void FBytecodeGraph::Arrange() {
 	if (Graph == nullptr) return;
+
 
 	TArray<UEdGraphNode*> Ways;
 
@@ -5472,6 +5803,8 @@ int32 FBytecodeGraph::Build() {
 		Placing = Index;
 
 		if (const TArray<TPair<TWeakObjectPtr<UK2Node>, FName>>* Entered = Starts.Find(Address)) {
+			if (Flow != nullptr) Jumps.Add(MakeTuple(Flow, Address));
+
 			Flow = nullptr;
 
 			for (const TPair<TWeakObjectPtr<UK2Node>, FName>& One : *Entered) {
@@ -5496,6 +5829,16 @@ int32 FBytecodeGraph::Build() {
 		if (Ignored.Contains(Address)) {
 			
 		} else if (const FMacroMatch* Match = Macros.Find(Index)) {
+			for (const int32 Ahead : Match->Prelude) {
+				if (!Statements.IsValidIndex(Ahead)) continue;
+
+				Placing = Ahead;
+
+				Place(Statements[Ahead]);
+			}
+
+			Placing = Index;
+
 			PlaceMacro(*Match);
 		} else if (!Skipped.Contains(Index)) {
 			Place(Statement);
@@ -5615,7 +5958,7 @@ int32 FBytecodeGraph::Build() {
 
 			if (At == INDEX_NONE) break;
 
-			if (Skipped.Contains(At)) {
+			if (Skipped.Contains(At) && !Passable.Contains(At)) {
 				bEnds = true;
 
 				break;
@@ -5786,6 +6129,8 @@ int32 FBytecodeGraph::Build() {
 	}
 
 	RemoveCallsWithMissingInputs();
+
+	SettleWildcards();
 
 	Arrange();
 

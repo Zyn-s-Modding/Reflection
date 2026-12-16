@@ -84,6 +84,10 @@ protected:
 	/* Puts back the events a blueprint's own widgets and components run, which arrive the same way */
 	int32 ConstructComponentEvents();
 
+	int32 ConstructInputEvents();
+
+	int32 OrderVariables();
+
 	/* Moves the event graph's nodes until each event is entered where the asset entered it. The
 	 * compiler orders runs from where the nodes sit, and nothing but their offsets changes with it,
 	 * so nodes are moved one at a time while that brings them closer. Answers how many land. */

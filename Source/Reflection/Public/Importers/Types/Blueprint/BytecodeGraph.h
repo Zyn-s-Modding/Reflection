@@ -219,6 +219,8 @@ private:
 	bool PrepareDelegate(class UK2Node_BaseMCDelegate* Node, const FUObjectJsonValueExport& Named);
 	void RemoveCallsWithMissingInputs();
 
+	void SettleWildcards();
+
 	UEdGraphPin* PointAtDelegate(class UK2Node_BaseMCDelegate* Node, const FUObjectJsonValueExport& Named);
 
 	/* Asks the delegate node it pointed against, or, when that is a local only written further down,
@@ -413,6 +415,12 @@ private:
 
 	/* Statements that are a macro's own workings and stand for nothing on their own */
 	TSet<int32> Skipped;
+
+	TSet<int32> Passable;
+
+	TMap<FString, TPair<TWeakObjectPtr<UK2Node>, const UEnum*>> Expanded;
+
+	TMap<FString, UEdGraphPin*> Expanding;
 
 	/* The compiler's names for values a matched macro hands out. Nothing else has to hold one of
 	 * these, and until a macro has actually matched, nothing may drop one either. */

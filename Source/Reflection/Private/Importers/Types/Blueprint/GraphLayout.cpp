@@ -13,6 +13,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/Actor.h"
 #include "K2Node.h"
+#include "K2Node_GetClassDefaults.h"
 #include "K2Node_Knot.h"
 #include "K2Node_VariableGet.h"
 #include "Layout/ArrangedChildren.h"
@@ -866,6 +867,108 @@ namespace {
 }
 
 namespace {
+
+	bool IsLoneGet(const UEdGraphNode* Node) {
+		const UK2Node_VariableGet* Get = Cast<UK2Node_VariableGet>(Node);
+
+		if (Get == nullptr || !Get->IsNodePure()) return false;
+
+		for (const UEdGraphPin* Pin : Get->Pins) {
+			if (Pin != nullptr && Pin->Direction == EGPD_Input && Pin->LinkedTo.Num() > 0) return false;
+		}
+
+		return true;
+	}
+
+	FString GetKey(const UK2Node_VariableGet* Get) {
+		const FMemberReference& Member = Get->VariableReference;
+
+		return FString::Printf(TEXT("%s|%d|%d|%s|%s"),
+			*Member.GetMemberName().ToString(),
+			Member.IsSelfContext() ? 1 : 0,
+			Member.IsLocalScope() ? 1 : 0,
+			*Member.GetMemberScopeName(),
+			*GetPathNameSafe(Member.GetMemberParentClass()));
+	}
+
+	int32 ShareNearbyGets(UEdGraph* Graph, const TSet<UEdGraphNode*>& Kept) {
+		static constexpr int32 Across = 720;
+		static constexpr int32 Down = 360;
+
+		TMap<FString, TArray<UK2Node_VariableGet*>> Sharing;
+		TArray<UK2Node_VariableGet*> Gone;
+
+		const TArray<UEdGraphNode*> Nodes = Graph->Nodes;
+
+		for (UEdGraphNode* Node : Nodes) {
+			if (!IsLoneGet(Node) || Kept.Contains(Node)) continue;
+
+			UK2Node_VariableGet* Get = CastChecked<UK2Node_VariableGet>(Node);
+
+			bool bRead = false;
+
+			for (const UEdGraphPin* Pin : Get->Pins) {
+				if (Pin != nullptr && Pin->Direction == EGPD_Output && Pin->LinkedTo.Num() > 0) bRead = true;
+			}
+
+			if (!bRead) continue;
+
+			TArray<UK2Node_VariableGet*>& Held = Sharing.FindOrAdd(GetKey(Get));
+
+			UK2Node_VariableGet* Near = nullptr;
+
+			for (UK2Node_VariableGet* One : Held) {
+				if (FMath::Abs(One->NodePosX - Get->NodePosX) <= Across && FMath::Abs(One->NodePosY - Get->NodePosY) <= Down) {
+					Near = One;
+
+					break;
+				}
+			}
+
+			if (Near == nullptr) {
+				Held.Add(Get);
+
+				continue;
+			}
+
+			const UEdGraphSchema_K2* Schema = GetDefault<UEdGraphSchema_K2>();
+
+			for (UEdGraphPin* Pin : Get->Pins) {
+				if (Pin == nullptr || Pin->Direction != EGPD_Output) continue;
+
+				UEdGraphPin* Into = Near->FindPin(Pin->PinName, EGPD_Output);
+
+				if (Into == nullptr) continue;
+
+				const TArray<UEdGraphPin*> Readers = Pin->LinkedTo;
+
+				for (UEdGraphPin* Reader : Readers) {
+					Pin->BreakLinkTo(Reader);
+
+					if (Reader->GetOwningNode()->IsA<UK2Node_GetClassDefaults>() && Into->PinType == Pin->PinType) {
+						Into->MakeLinkTo(Reader);
+
+						continue;
+					}
+
+					Schema->TryCreateConnection(Into, Reader);
+				}
+			}
+
+			Near->NodePosX = FMath::Min(Near->NodePosX, Get->NodePosX);
+			Near->NodePosY = FMath::Min(Near->NodePosY, Get->NodePosY);
+
+			Gone.Add(Get);
+		}
+
+		for (UK2Node_VariableGet* Get : Gone) {
+			Get->BreakAllNodeLinks();
+			Graph->RemoveNode(Get);
+		}
+
+		return Gone.Num();
+	}
+	
 	/* What each graph was laid out from, so it can be laid out again the same way */
 	struct FRemembered {
 		TArray<TWeakObjectPtr<UEdGraphNode>> Ways;
@@ -891,6 +994,8 @@ void LayoutGraph(UEdGraph* Graph, const TArray<UEdGraphNode*>& Ways, const TSet<
 	for (UEdGraphNode* One : Kept) Said.Kept.Add(One);
 
 	FLayout(Graph, Kept).Arrange(Ways);
+
+	if (ShareNearbyGets(Graph, Kept) > 0) FLayout(Graph, Kept).Arrange(Ways);
 }
 
 void RelayoutBlueprintGraphs(UBlueprint* Blueprint) {
@@ -927,6 +1032,8 @@ void RelayoutBlueprintGraphs(UBlueprint* Blueprint) {
 		}
 
 		FLayout(Graph, Kept).Arrange(Ways);
+
+		if (ShareNearbyGets(Graph, Kept) > 0) FLayout(Graph, Kept).Arrange(Ways);
 
 		Gone.Add(One.Key);
 	}

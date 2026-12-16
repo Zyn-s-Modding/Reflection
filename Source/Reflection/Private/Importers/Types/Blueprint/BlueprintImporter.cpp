@@ -13,7 +13,12 @@
 #include "WidgetBlueprint.h"
 #include "K2Node_CustomEvent.h"
 #include "K2Node_FunctionEntry.h"
+#include "K2Node_FunctionTerminator.h"
+#include "Algo/StableSort.h"
 #include "K2Node_ComponentBoundEvent.h"
+#include "K2Node_InputAction.h"
+#include "K2Node_InputAxisEvent.h"
+#include "K2Node_InputKey.h"
 #if !UE4_21_BELOW
 #include "K2Node_WidgetAnimationEvent.h"
 #endif
@@ -224,7 +229,7 @@ bool IBlueprintImporter::Import() {
 
 	ConstructBody();
 
-	if (ConstructAnimationEvents() + ConstructComponentEvents() > 0) {
+	if (ConstructAnimationEvents() + ConstructComponentEvents() + ConstructInputEvents() + OrderVariables() > 0) {
 		CompileBlueprintGuarded(Blueprint, EBlueprintCompileOptions::SkipGarbageCollection);
 	}
 
@@ -329,6 +334,66 @@ int32 IBlueprintImporter::ConstructInterfaces() {
 
 		if (FBlueprintEditorUtils::ImplementNewInterface(Blueprint, Interface->GetFName())) {
 			UE_LOG(LogReflection, Display, TEXT("\"%s\" answers for \"%s\""), *GetAssetName(), *Interface->GetName());
+
+			Added++;
+		}
+	}
+
+	for (FBPInterfaceDescription& Description : Blueprint->ImplementedInterfaces) {
+		if (Description.Interface == nullptr) continue;
+
+		for (TFieldIterator<UFunction> It(Description.Interface); It; ++It) {
+			const UFunction* Declares = *It;
+
+			if (Declares == nullptr || UEdGraphSchema_K2::FunctionCanBePlacedAsEvent(Declares)) continue;
+
+			const FString Called = Declares->GetName();
+
+			UEdGraph* Stray = nullptr;
+
+			for (UEdGraph* Held : Blueprint->FunctionGraphs) {
+				if (Held != nullptr && Held->GetName() == Called) {
+					Stray = Held;
+
+					break;
+				}
+			}
+
+			if (Stray == nullptr) continue;
+
+			for (int32 At = Description.Graphs.Num() - 1; At >= 0; --At) {
+				UEdGraph* Standing = Description.Graphs[At];
+
+				if (Standing == nullptr || Standing == Stray) continue;
+
+				const FString Named = Standing->GetName();
+
+				if (Named != Called && !(Named.StartsWith(Called + TEXT("_")) && Named.RightChop(Called.Len() + 1).IsNumeric())) continue;
+
+				Description.Graphs.RemoveAt(At);
+
+				Standing->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional | REN_ForceNoResetLoaders);
+				Standing->MarkPendingKill();
+			}
+
+			Blueprint->FunctionGraphs.Remove(Stray);
+			Description.Graphs.AddUnique(Stray);
+
+			Stray->bAllowDeletion = false;
+
+			for (UEdGraphNode* Node : Stray->Nodes) {
+				if (UK2Node_FunctionTerminator* Terminator = Cast<UK2Node_FunctionTerminator>(Node)) {
+					Terminator->FunctionReference.SetExternalMember(Declares->GetFName(), Description.Interface);
+
+					if (UK2Node_EditablePinBase* Editable = Cast<UK2Node_EditablePinBase>(Terminator)) {
+						Editable->UserDefinedPins.Empty();
+					}
+
+					Terminator->ReconstructNode();
+				}
+			}
+
+			UE_LOG(LogReflection, Display, TEXT("\"%s\" was a function of its own, and is taken back as what \"%s\" declares"), *Called, *Description.Interface->GetName());
 
 			Added++;
 		}
@@ -857,6 +922,308 @@ namespace {
 
 		Graph->RemoveNode(Stood);
 	}
+
+	void TakesOver(UEdGraph* Graph, UK2Node* Made, UK2Node_CustomEvent* Stood, UEdGraphPin* Runs) {
+		const UEdGraphSchema_K2* Schema = GetDefault<UEdGraphSchema_K2>();
+
+		for (UEdGraphPin* Was : Stood->Pins) {
+			if (Was == nullptr || Was->Direction != EGPD_Output || Was->LinkedTo.Num() == 0) continue;
+
+			UEdGraphPin* Now = Was->PinType.PinCategory == UEdGraphSchema_K2::PC_Exec ? Runs : Made->FindPin(Was->PinName, EGPD_Output);
+
+			if (Now == nullptr) continue;
+
+			for (UEdGraphPin* Next : TArray<UEdGraphPin*>(Was->LinkedTo)) Schema->TryCreateConnection(Now, Next);
+		}
+
+		Graph->RemoveNode(Stood);
+	}
+
+	bool IsReleased(const FString& Said) {
+		return Said.EndsWith(TEXT("IE_Released"));
+	}
+
+	bool IsPressedOrReleased(const FString& Said) {
+		return Said.EndsWith(TEXT("IE_Pressed")) || Said.EndsWith(TEXT("IE_Released"));
+	}
+
+	FName NamedFrom(const FString& Called, const FString& Prefix) {
+		if (!Called.StartsWith(Prefix)) return NAME_None;
+
+		return FName(*Called.RightChop(Prefix.Len()));
+	}
+}
+
+int32 IBlueprintImporter::OrderVariables() {
+	if (Blueprint == nullptr || Blueprint->NewVariables.Num() < 2) return 0;
+
+	TMap<FName, int32> Rank;
+
+	for (const TSharedPtr<FJsonValue>& Value : FBlueprintVariables::GetDeclared(GetAssetExport(), GetContainer())) {
+		const TSharedPtr<FJsonObject> Property = Value.IsValid() ? Value->AsObject() : nullptr;
+
+		FString Named;
+
+		if (Property.IsValid() && Property->TryGetStringField(TEXT("Name"), Named)) Rank.FindOrAdd(FName(*Named), Rank.Num());
+	}
+
+	if (Rank.Num() == 0) return 0;
+
+	TArray<FName> Was;
+
+	for (const FBPVariableDescription& Description : Blueprint->NewVariables) Was.Add(Description.VarName);
+
+	const int32 Unknown = Rank.Num();
+
+	Algo::StableSortBy(Blueprint->NewVariables, [&](const FBPVariableDescription& Description) {
+		const int32* At = Rank.Find(Description.VarName);
+
+		return At != nullptr ? *At : Unknown;
+	});
+
+	int32 Moved = 0;
+
+	for (int32 At = 0; At < Was.Num(); ++At) {
+		if (Blueprint->NewVariables[At].VarName != Was[At]) Moved++;
+	}
+
+	if (Moved > 0) {
+		UE_LOG(LogReflection, Display, TEXT("\"%s\" had %d variable(s) put back in the order the class lays them out"), *GetAssetName(), Moved);
+	}
+
+	return Moved > 0 ? 1 : 0;
+}
+
+int32 IBlueprintImporter::ConstructInputEvents() {
+	UEdGraph* EventGraph = FBlueprintGraphs::Events(Blueprint);
+
+	if (EventGraph == nullptr || !GetAssetDataAsValue().Has(TEXT("DynamicBindingObjects"))) return 0;
+
+	int32 Put = 0;
+	int32 Left = 0;
+
+	TArray<TPair<UK2Node*, TPair<bool, bool>>> Laid;
+
+	auto Free = [&](const TFunctionRef<bool(UK2Node*)> Same, const bool bReleased) -> UK2Node* {
+		for (TPair<UK2Node*, TPair<bool, bool>>& One : Laid) {
+			if (!Same(One.Key)) continue;
+
+			bool& bTaken = bReleased ? One.Value.Value : One.Value.Key;
+
+			if (bTaken) continue;
+
+			bTaken = true;
+
+			return One.Key;
+		}
+
+		return nullptr;
+	};
+
+	auto Keep = [&](UK2Node* Made, const bool bReleased) {
+		Laid.Add(TPair<UK2Node*, TPair<bool, bool>>(Made, TPair<bool, bool>(!bReleased, bReleased)));
+	};
+
+	TMap<UK2Node*, int32> Numbered;
+
+	auto Number = [&](UK2Node* Made, const FString& Called) {
+		FString Before, After;
+
+		if (!Called.Split(TEXT("_"), &Before, &After, ESearchCase::CaseSensitive, ESearchDir::FromEnd) || !After.IsNumeric()) return;
+
+		const int32 Said = FCString::Atoi(*After);
+		int32& Held = Numbered.FindOrAdd(Made, Said);
+
+		Held = FMath::Min(Held, Said);
+	};
+
+	GetContainer()->ExportsLoop(GetAssetDataAsValue().GetArray(TEXT("DynamicBindingObjects")), [&](FUObjectExport* Binding) {
+		const FName Type = Binding->GetType();
+		const FUObjectJsonValueExport Properties = Binding->GetPropertiesAsValue();
+
+		if (Type == TEXT("InputAxisDelegateBinding") && Properties.Has(TEXT("InputAxisDelegateBindings"))) {
+			for (const FUObjectJsonValueExport& One : Properties.GetArray(TEXT("InputAxisDelegateBindings"))) {
+				const FString Called = One.GetString(TEXT("FunctionNameToBind"));
+				const FString Axis = One.GetString(TEXT("InputAxisName"));
+
+				UK2Node_CustomEvent* Stood = Called.IsEmpty() ? nullptr : EventCalled(EventGraph, Called);
+
+				if (Stood == nullptr) continue;
+
+				const FName Wanted = NamedFrom(Called, FString::Printf(TEXT("InpAxisEvt_%s_"), *Axis));
+				const bool bFree = !Wanted.IsNone() && StaticFindObjectFast(nullptr, EventGraph, Wanted) == nullptr;
+
+				UK2Node_InputAxisEvent* Made = NewObject<UK2Node_InputAxisEvent>(EventGraph, UK2Node_InputAxisEvent::StaticClass(), bFree ? Wanted : NAME_None, RF_Transactional);
+
+				EventGraph->AddNode(Made, false, false);
+
+				Made->CreateNewGuid();
+				Made->PostPlacedNewNode();
+				Made->Initialize(FName(*Axis));
+
+				Made->bConsumeInput = One.GetBool(TEXT("bConsumeInput"));
+				Made->bExecuteWhenPaused = One.GetBool(TEXT("bExecuteWhenPaused"));
+				Made->bOverrideParentBinding = One.GetBool(TEXT("bOverrideParentBinding"));
+
+				Made->AllocateDefaultPins();
+
+				StandsFor(EventGraph, Made, Stood);
+
+				Put++;
+			}
+
+			return;
+		}
+
+		if (Type == TEXT("InputActionDelegateBinding") && Properties.Has(TEXT("InputActionDelegateBindings"))) {
+			for (const FUObjectJsonValueExport& One : Properties.GetArray(TEXT("InputActionDelegateBindings"))) {
+				const FString Called = One.GetString(TEXT("FunctionNameToBind"));
+				const FString Said = One.GetString(TEXT("InputKeyEvent"));
+
+				UK2Node_CustomEvent* Stood = Called.IsEmpty() ? nullptr : EventCalled(EventGraph, Called);
+
+				if (Stood == nullptr) continue;
+
+				if (!IsPressedOrReleased(Said)) {
+					Left++;
+
+					continue;
+				}
+
+				const FName Action = FName(*One.GetString(TEXT("InputActionName")));
+				const bool bConsume = One.GetBool(TEXT("bConsumeInput"));
+				const bool bPaused = One.GetBool(TEXT("bExecuteWhenPaused"));
+				const bool bOverride = One.GetBool(TEXT("bOverrideParentBinding"));
+				const bool bReleased = IsReleased(Said);
+
+				UK2Node_InputAction* Made = Cast<UK2Node_InputAction>(Free([&](UK2Node* Node) {
+					const UK2Node_InputAction* Is = Cast<UK2Node_InputAction>(Node);
+
+					return Is != nullptr && Is->InputActionName == Action && Is->bConsumeInput == bConsume && Is->bExecuteWhenPaused == bPaused && Is->bOverrideParentBinding == bOverride;
+				}, bReleased));
+
+				if (Made == nullptr) {
+					Made = NewObject<UK2Node_InputAction>(EventGraph, UK2Node_InputAction::StaticClass(), NAME_None, RF_Transactional);
+
+					EventGraph->AddNode(Made, false, false);
+
+					Made->CreateNewGuid();
+					Made->PostPlacedNewNode();
+
+					Made->InputActionName = Action;
+					Made->bConsumeInput = bConsume;
+					Made->bExecuteWhenPaused = bPaused;
+					Made->bOverrideParentBinding = bOverride;
+
+					Made->AllocateDefaultPins();
+
+					Made->NodePosX = Stood->NodePosX;
+					Made->NodePosY = Stood->NodePosY;
+
+					Keep(Made, bReleased);
+				}
+
+				TakesOver(EventGraph, Made, Stood, bReleased ? Made->GetReleasedPin() : Made->GetPressedPin());
+
+				Number(Made, Called);
+
+				Put++;
+			}
+
+			return;
+		}
+
+		if (Type == TEXT("InputKeyDelegateBinding") && Properties.Has(TEXT("InputKeyDelegateBindings"))) {
+			for (const FUObjectJsonValueExport& One : Properties.GetArray(TEXT("InputKeyDelegateBindings"))) {
+				const FString Called = One.GetString(TEXT("FunctionNameToBind"));
+				const FString Said = One.GetString(TEXT("InputKeyEvent"));
+
+				UK2Node_CustomEvent* Stood = Called.IsEmpty() ? nullptr : EventCalled(EventGraph, Called);
+
+				if (Stood == nullptr) continue;
+
+				if (!IsPressedOrReleased(Said) || !One.Has(TEXT("InputChord"))) {
+					Left++;
+
+					continue;
+				}
+
+				const FUObjectJsonValueExport Chord = One.GetObject(TEXT("InputChord"));
+				const FKey Key(FName(*Chord.GetObject(TEXT("Key")).GetString(TEXT("KeyName"))));
+
+				const bool bShift = Chord.GetBool(TEXT("bShift"));
+				const bool bControl = Chord.GetBool(TEXT("bCtrl"));
+				const bool bAlt = Chord.GetBool(TEXT("bAlt"));
+				const bool bCommand = Chord.GetBool(TEXT("bCmd"));
+				const bool bConsume = One.GetBool(TEXT("bConsumeInput"));
+				const bool bPaused = One.GetBool(TEXT("bExecuteWhenPaused"));
+				const bool bOverride = One.GetBool(TEXT("bOverrideParentBinding"));
+				const bool bReleased = IsReleased(Said);
+
+				UK2Node_InputKey* Made = Cast<UK2Node_InputKey>(Free([&](UK2Node* Node) {
+					const UK2Node_InputKey* Is = Cast<UK2Node_InputKey>(Node);
+
+					return Is != nullptr && Is->InputKey == Key && Is->bShift == bShift && Is->bControl == bControl && Is->bAlt == bAlt && Is->bCommand == bCommand
+						&& Is->bConsumeInput == bConsume && Is->bExecuteWhenPaused == bPaused && Is->bOverrideParentBinding == bOverride;
+				}, bReleased));
+
+				if (Made == nullptr) {
+					Made = NewObject<UK2Node_InputKey>(EventGraph, UK2Node_InputKey::StaticClass(), NAME_None, RF_Transactional);
+
+					EventGraph->AddNode(Made, false, false);
+
+					Made->CreateNewGuid();
+					Made->PostPlacedNewNode();
+
+					Made->InputKey = Key;
+					Made->bShift = bShift;
+					Made->bControl = bControl;
+					Made->bAlt = bAlt;
+					Made->bCommand = bCommand;
+					Made->bConsumeInput = bConsume;
+					Made->bExecuteWhenPaused = bPaused;
+					Made->bOverrideParentBinding = bOverride;
+
+					Made->AllocateDefaultPins();
+
+					Made->NodePosX = Stood->NodePosX;
+					Made->NodePosY = Stood->NodePosY;
+
+					Keep(Made, bReleased);
+				}
+
+				TakesOver(EventGraph, Made, Stood, bReleased ? Made->GetReleasedPin() : Made->GetPressedPin());
+
+				Number(Made, Called);
+
+				Put++;
+			}
+		}
+	});
+
+	if (Numbered.Num() > 1) {
+		TArray<int32> Slots;
+		TArray<UK2Node*> Ordered;
+
+		for (int32 At = 0; At < EventGraph->Nodes.Num(); ++At) {
+			UK2Node* Held = Cast<UK2Node>(EventGraph->Nodes[At]);
+
+			if (Held == nullptr || !Numbered.Contains(Held)) continue;
+
+			Slots.Add(At);
+			Ordered.Add(Held);
+		}
+
+		Algo::StableSortBy(Ordered, [&](const UK2Node* Node) { return -Numbered.FindRef(const_cast<UK2Node*>(Node)); });
+
+		for (int32 At = 0; At < Slots.Num(); ++At) EventGraph->Nodes[Slots[At]] = Ordered[At];
+	}
+
+	if (Put + Left > 0) {
+		UE_LOG(LogReflection, Display, TEXT("\"%s\" had %d event(s) that input runs, %d of them left as plain events since no input node answers for how they are bound"), *GetAssetName(), Put + Left, Left);
+	}
+
+	return Put;
 }
 
 int32 IBlueprintImporter::ConstructAnimationEvents() {
@@ -1445,6 +1812,10 @@ int32 IBlueprintImporter::ConstructGraphs() {
 				Graph = FBlueprintGraphs::Make(Blueprint, Name, Function, Declared);
 
 				bSignatures = bSignatures || Graph != nullptr;
+
+				Changed++;
+			} else if (FBlueprintGraphs::Resign(Graph, Declared) > 0) {
+				bSignatures = true;
 
 				Changed++;
 			}

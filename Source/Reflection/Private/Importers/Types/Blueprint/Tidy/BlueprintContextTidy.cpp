@@ -29,6 +29,12 @@ namespace {
 		return Kind;
 	}
 
+	UClass* EngineSubsystemNodeClass() {
+		static UClass* Kind = FindObject<UClass>(nullptr, TEXT("/Script/BlueprintGraph.K2Node_GetEngineSubsystem"));
+
+		return Kind;
+	}
+
 	/* What a context is, asked for rather than linked against.
 	 *
 	 * This is the question, and it is asked first. A game may keep its contexts as subsystems, so
@@ -101,7 +107,10 @@ struct FBlueprintContextTidy final : FGraphTidy {
 			UClass* Kind = nullptr;
 
 			if (Library != nullptr && Called == TEXT("GetContext") && Library->GetName() == TEXT("BlueprintContextLibrary")) Kind = ContextNodeClass();
-			else if (Library != nullptr && Called == TEXT("GetLocalPlayerSubsystem") && Library->GetName() == TEXT("SubsystemBlueprintLibrary")) Kind = SubsystemNodeClass();
+			else if (Library != nullptr && Library->GetName() == TEXT("SubsystemBlueprintLibrary")) {
+				if (Called == TEXT("GetLocalPlayerSubsystem") || Called == TEXT("GetGameInstanceSubsystem") || Called == TEXT("GetWorldSubsystem")) Kind = SubsystemNodeClass();
+				else if (Called == TEXT("GetEngineSubsystem")) Kind = EngineSubsystemNodeClass();
+			}
 
 			if (Kind == nullptr) continue;
 

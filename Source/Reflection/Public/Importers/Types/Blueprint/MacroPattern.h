@@ -61,6 +61,10 @@ struct FMacroMatch {
 	 * read and is never the macro's to hold. */
 	TSet<FString> ByReference;
 
+	TArray<int32> Prelude;
+
+	TArray<int32> Absorbed;
+
 	/* Which macro this is, filled in once matched */
 	const struct FMacroPattern* Pattern = nullptr;
 

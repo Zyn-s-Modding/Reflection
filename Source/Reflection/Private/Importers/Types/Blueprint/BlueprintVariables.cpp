@@ -448,12 +448,13 @@ int32 FBlueprintVariables::Construct(UBlueprint* Blueprint, const TArray<TShared
 		const FName VariableName(*Name);
 
 		/* Inherited from the parent, or already added on a previous run */
-		if (FindFProperty<FProperty>(Blueprint->GeneratedClass, VariableName) != nullptr) {
-			continue;
-		}
 
 		FEdGraphPinType PinType;
 		const bool bTyped = GetPinType(Property, PinType, Container);
+
+		if (FindFProperty<FProperty>(Blueprint->GeneratedClass, VariableName) != nullptr && FBlueprintEditorUtils::FindNewVariableIndex(Blueprint, VariableName) == INDEX_NONE) {
+			continue;
+		}
 
 		/* Already added on a previous run, kept, though not necessarily as it was typed then.
 		 *
@@ -468,7 +469,13 @@ int32 FBlueprintVariables::Construct(UBlueprint* Blueprint, const TArray<TShared
 					UE_LOG(LogReflection, Display, TEXT("\"%s\" retypes variable \"%s\" from %s to %s"), *Blueprint->GetName(), *Name,
 						*GetNameSafe(Blueprint->NewVariables[Existing].VarType.PinSubCategoryObject.Get()), *GetNameSafe(PinType.PinSubCategoryObject.Get()));
 
-					FBlueprintEditorUtils::ChangeMemberVariableType(Blueprint, VariableName, PinType);
+					Blueprint->NewVariables[Existing].VarType = PinType;
+
+					FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+				}
+
+				if ((ReadPropertyFlags(Property) & CPF_ExposeOnSpawn) != 0 && !Blueprint->NewVariables[Existing].HasMetaData(FBlueprintMetadata::MD_ExposeOnSpawn)) {
+					Blueprint->NewVariables[Existing].SetMetaData(FBlueprintMetadata::MD_ExposeOnSpawn, TEXT("true"));
 				}
 
 				continue;
@@ -513,6 +520,10 @@ int32 FBlueprintVariables::Construct(UBlueprint* Blueprint, const TArray<TShared
 					 * saying one means taking the other away */
 					if ((Flags & CPF_Edit) != 0 && (Flags & CPF_DisableEditOnInstance) == 0) {
 						Description.PropertyFlags &= ~CPF_DisableEditOnInstance;
+					}
+
+					if ((Flags & CPF_ExposeOnSpawn) != 0) {
+						Description.SetMetaData(FBlueprintMetadata::MD_ExposeOnSpawn, TEXT("true"));
 					}
 
 					break;

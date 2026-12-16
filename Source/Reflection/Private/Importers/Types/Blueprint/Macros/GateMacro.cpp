@@ -25,6 +25,101 @@ struct FGateMacro final : FMacroPattern {
 	virtual const TCHAR* GetName() const override { return TEXT("Gate"); }
 
 	virtual bool Match(const TArray<FUObjectJsonValueExport>& Statements, const int32 At, FMacroMatch& Out) const override {
+		if (!Statements.IsValidIndex(At)) return false;
+
+		const FMacroPattern* Once = nullptr;
+
+		for (const TSharedRef<FMacroPattern>& Pattern : GetMacroPatterns()) {
+			if (FCString::Strcmp(Pattern->GetName(), TEXT("DoOnce")) == 0) Once = &Pattern.Get();
+		}
+
+		if (Once != nullptr && TokenOf(Statements[At]) == TEXT("EX_PushExecutionFlow") && Statements.IsValidIndex(At + 1)) {
+			const auto Land = [&Statements](const int32 Index) -> int32 {
+				if (!Statements.IsValidIndex(Index)) return INDEX_NONE;
+				if (TokenOf(Statements[Index]) != TEXT("EX_Jump")) return Index;
+
+				return IndexOfAddress(Statements, Statements[Index].GetInteger(TEXT("CodeOffset"), INDEX_NONE));
+			};
+
+			const int32 Setup = Land(At + 1);
+
+			FMacroMatch Primed;
+
+			if (Setup != INDEX_NONE && TokenOf(Statements[Setup]) == TEXT("EX_PushExecutionFlow") && Once->Match(Statements, Setup, Primed) && Primed.IsValid() && Primed.Takes.Num() == 0) {
+				const FUObjectJsonValueExport* Closing = Primed.Inputs.Find(TEXT("Start Closed"));
+				const int32* Lead = Primed.Leads.Find(TEXT("Completed"));
+				const int32 Core = Lead == nullptr ? INDEX_NONE : IndexOfAddress(Statements, *Lead);
+
+				FMacroMatch Whole;
+				int32 Enters = INDEX_NONE;
+
+				if (Closing != nullptr && TokenOf(*Closing) == TEXT("EX_False") && Core != INDEX_NONE && MatchCore(Statements, Core, Whole, Enters)) {
+					const FString Gate = WrittenTo(Statements[Core + 1]);
+
+					Whole.Internal.Append(Primed.Internal);
+					Whole.Takes.Reset();
+
+					int32 First = INDEX_NONE;
+					bool bUnderstood = true;
+
+					for (int32 Push = 0; Push < Statements.Num() && bUnderstood; ++Push) {
+						if (Push == Setup || TokenOf(Statements[Push]) != TEXT("EX_PushExecutionFlow")) continue;
+						if (Land(Push + 1) != Setup) continue;
+
+						const int32 Then = IndexOfAddress(Statements, Statements[Push].GetInteger(TEXT("PushingAddress"), INDEX_NONE));
+
+						if (Then == INDEX_NONE) { bUnderstood = false; break; }
+
+						FName Input;
+
+						if (Then == Enters) {
+							Input = TEXT("Enter");
+						} else if (IsLet(TokenOf(Statements[Then])) && WrittenTo(Statements[Then]) == Gate) {
+							const FUObjectJsonValueExport Says = Statements[Then].GetObject(TEXT("Expression"));
+							const FString Kind = TokenOf(Says);
+
+							if (Kind == TEXT("EX_True")) Input = TEXT("Open");
+							else if (Kind == TEXT("EX_False")) Input = TEXT("Close");
+							else if (CallsTo(Says) == TEXT("Not_PreBool")) Input = TEXT("Toggle");
+							else { bUnderstood = false; break; }
+
+							Whole.Internal.Add(Then);
+
+							if (Statements.IsValidIndex(Then + 1) && TokenOf(Statements[Then + 1]) == TEXT("EX_PopExecutionFlow")) Whole.Internal.Add(Then + 1);
+						} else {
+							bUnderstood = false;
+
+							break;
+						}
+
+						Whole.Internal.Add(Push);
+
+						if (Push + 1 != Setup) Whole.Internal.Add(Push + 1);
+
+						if (Input == TEXT("Enter") && First == INDEX_NONE) First = Push;
+						else Whole.Takes.Add(Push, Input);
+					}
+
+					if (bUnderstood && First != INDEX_NONE && (First == At || Whole.Takes.Contains(At))) {
+						Whole.First = First;
+						Whole.Last = First;
+
+						for (const int32 Which : Whole.Internal) Whole.Last = FMath::Max(Whole.Last, Which);
+
+						Out = MoveTemp(Whole);
+
+						return true;
+					}
+				}
+			}
+		}
+
+		int32 Enters = INDEX_NONE;
+
+		return MatchCore(Statements, At, Out, Enters);
+	}
+
+	bool MatchCore(const TArray<FUObjectJsonValueExport>& Statements, const int32 At, FMacroMatch& Out, int32& Enters) const {
 		if (!Statements.IsValidIndex(At) || TokenOf(Statements[At]) != TEXT("EX_JumpIfNot")) return false;
 
 		/* Shut one way, open the other, and the same local either way */
@@ -53,7 +148,7 @@ struct FGateMacro final : FMacroPattern {
 		Inside.Add(Opens + 1);
 
 		/* Going in, which is the only part of a gate that asks what it is rather than saying */
-		int32 Enters = INDEX_NONE;
+		Enters = INDEX_NONE;
 
 		for (int32 Look = 0; Look < Statements.Num(); ++Look) {
 			if (TokenOf(Statements[Look]) != TEXT("EX_PopExecutionFlowIfNot")) continue;
