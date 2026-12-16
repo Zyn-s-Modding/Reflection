@@ -1,4 +1,3 @@
-/* Copyright Reflection Contributors 2024-2026 */
 
 #include "Importers/Types/Blueprint/BlueprintImporter.h"
 #include "Importers/Types/Blueprint/WidgetTreeSource.h"
@@ -42,7 +41,7 @@
 #include "Engine/BlueprintGeneratedClass.h"
 #include "UObject/Script.h"
 #if UE5_7_BEYOND
-/* 5.7 split this out of UnrealString.h, which used to carry it along with everything else */
+
 #include "Misc/StringOutputDevice.h"
 #endif
 
@@ -64,7 +63,6 @@ UObject* IBlueprintImporter::CreateAsset(UObject* CreatedAsset) {
 		return nullptr;
 	}
 
-	/* There by name and not by anything else: building on an unfinished parent asserts as the default object is made */
 	if (!ClassIsFormed(Class) || Class->IsChildOf(UStruct::StaticClass())) {
 		FImportIssues::Report(
 			EImportIssue::MissingClass,
@@ -75,7 +73,6 @@ UObject* IBlueprintImporter::CreateAsset(UObject* CreatedAsset) {
 		return nullptr;
 	}
 	
-	/* A level's own script belongs to the map, which already holds that name: made here it stops the editor */
 	if (Class->IsChildOf(ALevelScriptActor::StaticClass())) {
 		FImportIssues::Report(
 			EImportIssue::Data,
@@ -86,7 +83,6 @@ UObject* IBlueprintImporter::CreateAsset(UObject* CreatedAsset) {
 		return nullptr;
 	}
 
-	/* Or a name something else answers to: reused where it is a blueprint, and nowhere to put this one where it is not */
 	{
 		const UObject* Standing = FindObject<UObject>(GetPackage(), *GetAssetName());
 		if (Standing != nullptr && !Standing->IsA<UBlueprint>()) {
@@ -100,7 +96,6 @@ UObject* IBlueprintImporter::CreateAsset(UObject* CreatedAsset) {
 		}
 	}
 
-	/* Find the blueprint class and generated class */
 	UClass* BlueprintClass = nullptr, *GeneratedClass = nullptr;
 	
 	FModuleManager::LoadModuleChecked<IKismetCompilerInterface>
@@ -111,25 +106,21 @@ UObject* IBlueprintImporter::CreateAsset(UObject* CreatedAsset) {
 				GeneratedClass
 			);
 
-	/* Propagate blueprint defaults if it already exists */
 	if (UBlueprint* ExistingBlueprint = LoadObjectByPath<UBlueprint>(GetPackage()->GetName() + TEXT(".") + GetAssetName())) {
-		/* A blueprint first made without its parent is built on the nearest class that was found, and
-		 * nothing looks again, so it is reparented here the way the editor's own reparent does it. Only
-		 * ever downwards, since a parent missing this time comes back as that same nearer class. */
+		
 		if (ExistingBlueprint->ParentClass != Class && Class->IsChildOf(ExistingBlueprint->ParentClass)) {
 			UE_LOG(LogReflection, Display, TEXT("Reparenting %s from %s to %s, the parent its export names"), *ExistingBlueprint->GetName(), *GetNameSafe(ExistingBlueprint->ParentClass), *Class->GetName());
 
 			ExistingBlueprint->ParentClass = Class;
 			FBlueprintEditorUtils::RefreshAllNodes(ExistingBlueprint);
 			FBlueprintEditorUtils::MarkBlueprintAsModified(ExistingBlueprint);
-			/* Without garbage collection, like every other compile here: one in the middle of an import collects the serializers reading it */
+			
 			CompileBlueprintGuarded(ExistingBlueprint, EBlueprintCompileOptions::SkipGarbageCollection);
 		}
 
 		UBlueprintGeneratedClass* BlueprintGeneratedClass = Cast<UBlueprintGeneratedClass>(ExistingBlueprint->GeneratedClass);
 		FBlueprintEditorUtils::PropagateParentBlueprintDefaults(BlueprintGeneratedClass);
 
-		/* Return GeneratedClass instead of UBlueprint* */
 		return IImporter::CreateAsset(BlueprintGeneratedClass);
 	}
 
@@ -144,7 +135,6 @@ UObject* IBlueprintImporter::CreateAsset(UObject* CreatedAsset) {
 
 	if (!CreatedBlueprint) return nullptr;
 
-	/* Return GeneratedClass instead of UBlueprint* */
 	return IImporter::CreateAsset(CreatedBlueprint->GeneratedClass);
 }
 
@@ -152,35 +142,21 @@ bool IBlueprintImporter::Import() {
 	const UBlueprintGeneratedClass* BlueprintGeneratedClass = Create<UBlueprintGeneratedClass>();
 	if (!BlueprintGeneratedClass) return false;
 
-	/* Update Blueprint Reference for sub functions */
 	Blueprint = UBlueprint::GetBlueprintFromClass(BlueprintGeneratedClass);
 	if (!Blueprint) return false;
 
-	/* Deserialize Generated Class (blueprint defaults) */
 	UBlueprintGeneratedClass* GeneratedClass = Cast<UBlueprintGeneratedClass>(Blueprint->GeneratedClass);
 	FUObjectExport* ClassDefaultObjectExport = GetClassDefaultObject(GetContainer(), GetAssetDataAsValue());
 
-	/* A blueprint with no class default object export has nothing to deserialize defaults from,
-	 * and writing to what the lookup handed back would land on the shared empty export */
 	if (ClassDefaultObjectExport->IsJsonInvalid()) return false;
 
-	/* The default object, not the class holding it: what is outered to the defaults is looked for there */
 	ClassDefaultObjectExport->Object = GeneratedClass != nullptr ? GeneratedClass->GetDefaultObject() : nullptr;
 
-	/* Brought in first, so the widgets it holds are known to be widgets by the time the
-	 * variables are worked out below */
 	BorrowWidgetTree();
 
-	/* The variables have to exist before their defaults can land anywhere. A recreated blueprint
-	 * only has what its parent class gave it, so any property the blueprint declared itself is
-	 * missing, and deserializing the class default object over it would drop those values on the
-	 * floor without complaining. */
 	if (ConstructVariables() > 0) {
-		/* Adding a variable only touches the blueprint, the generated class grows the property
-		 * when it recompiles, and the default object below is the one that comes out of that.
-		 *
-		 * Everything past here reads the class that comes out of it, so a compile that did not
-		 * happen leaves nothing worth carrying on with. */
+		FBlueprintEditorUtils::RefreshAllNodes(Blueprint);
+
 		if (!CompileBlueprintGuarded(Blueprint, EBlueprintCompileOptions::SkipGarbageCollection)) return false;
 
 		GeneratedClass = Cast<UBlueprintGeneratedClass>(Blueprint->GeneratedClass);
@@ -191,14 +167,6 @@ bool IBlueprintImporter::Import() {
 
 	GetObjectSerializer()->DeserializeObjectProperties(ClassDefaultObjectExport->GetProperties(), GeneratedClass->GetDefaultObject());
 
-	/* A gameplay ability asked to replicate that is not kept one per actor.
-	 *
-	 * An older engine took the two settings as they came: only an ability kept per actor is replicated,
-	 * and asking for it on any other kind did nothing. This one checks the pair when the blueprint is
-	 * compiled and refuses it, so a game that shipped with the setting left on has abilities that will
-	 * not compile here. Turned off, the ability does exactly what it did before, and it compiles.
-	 *
-	 * Asked for by name, since this has no business knowing the abilities module is there. */
 	if (UObject* Defaults = GeneratedClass->GetDefaultObject()) {
 		bool bAbility = false;
 
@@ -224,7 +192,6 @@ bool IBlueprintImporter::Import() {
 		}
 	}
 
-	/* A subobject the parent made and the blueprint changed, outered to the defaults and named by nothing in them */
 	{
 		UObject* Defaults = GeneratedClass->GetDefaultObject();
 		const FName DefaultsName = ClassDefaultObjectExport->GetName();
@@ -241,7 +208,6 @@ bool IBlueprintImporter::Import() {
 
 			if (Made == nullptr) continue;
 
-			/* Bound whether or not it carries values, since what names it points at the export rather than at them */
 			Export->Object = Made;
 
 			if (Export->JsonObject->HasTypedField<EJson::Object>(TEXT("Properties"))) {
@@ -250,7 +216,6 @@ bool IBlueprintImporter::Import() {
 		}
 	}
 
-	/* Experimental (for now) spawning */
 	GetObjectSerializer()->bUseExperimentalSpawning = true;
 
 	ConstructScript();
@@ -259,30 +224,16 @@ bool IBlueprintImporter::Import() {
 
 	ConstructBody();
 
-	/* Both put back a node the compiler makes its binding from, so the class is built again */
 	if (ConstructAnimationEvents() + ConstructComponentEvents() > 0) {
 		CompileBlueprintGuarded(Blueprint, EBlueprintCompileOptions::SkipGarbageCollection);
 	}
 
-	/* Which graphs were open the last time somebody had it up, which is kept as a path to each one.
-	 *
-	 * Nothing here was told that and nothing reading the asset wants it, and the graphs are built
-	 * here rather than loaded, so a path left over from whatever the blueprint was before points at
-	 * a graph that is not there. Saving harvests one set of references and then writes another, and
-	 * the package save says so every time. */
 	Blueprint->LastEditedDocuments.Empty();
 
-	/* Built as far as it goes. Whatever the compiler would still not take is mended or taken out, so
-	 * the class keeps everything else it does rather than being left with empty functions. */
 	RepairBlueprintCompile(Blueprint);
 
-	/* And laid out again at the sizes the nodes finally came out at */
 	RelayoutBlueprintGraphs(Blueprint);
 
-	/* A compile that failed said so and left the package transient, meaning to write nothing. This
-	 * is the other half of that: handing a half built class on calls PostEditChange on it, and the
-	 * first thing that does is ask the thumbnail renderer for a default object the class cannot
-	 * make, which takes the editor down with it. */
 	if (!IsBlueprintClassBuilt(Blueprint)) {
 		UE_LOG(LogReflection, Error, TEXT("\"%s\" has no class to hand over, so nothing was written for it"), *GetAssetName());
 
@@ -302,14 +253,12 @@ int32 IBlueprintImporter::ConstructInterfaces() {
 	int32 Added = 0;
 
 	for (const FUObjectJsonValueExport& Entry : Data.GetArray(TEXT("Interfaces"))) {
-		/* Only the ones the blueprint answers for. An interface its parent already implements in
-		 * C++ is the parent's, and adding it here would have the blueprint answer twice. */
+		
 		if (!Entry.GetBool(TEXT("bImplementedByK2"), true)) continue;
 		if (!Entry.Has(TEXT("Class"))) continue;
 
 		const FUObjectJsonValueExport Named = Entry.GetObject(TEXT("Class"));
 
-		/* Spelled the way everything pointed at is: the kind, then the name in quotes */
 		FString Kind;
 		FString Called;
 
@@ -322,7 +271,6 @@ int32 IBlueprintImporter::ConstructInterfaces() {
 
 			Called.RemoveFromEnd(TEXT("'"));
 
-			/* An inner thing is named after what holds it, and the name is the last part */
 			FString Held;
 
 			if (Called.Split(TEXT(":"), nullptr, &Held)) Called = Held;
@@ -332,13 +280,9 @@ int32 IBlueprintImporter::ConstructInterfaces() {
 
 		UClass* Interface = const_cast<UClass*>(FindClassByType(Called));
 
-		/* Brought in where the project hasn't got it. An interface is an asset like any other, and
-		 * a blueprint cannot answer for one that is not here. */
 		if (Interface == nullptr && Named.Has(TEXT("ObjectPath"))) {
 			FString Where = ToEditorPackagePath(Named.GetString(TEXT("ObjectPath")));
 
-			/* An export is named by its package and the number it sits at, and the number is no
-			 * part of where the editor keeps it */
 			{
 				int32 Sits;
 				if (Where.FindLastChar(TEXT('.'), Sits)) {
@@ -375,7 +319,6 @@ int32 IBlueprintImporter::ConstructInterfaces() {
 			continue;
 		}
 
-		/* Already answered for, whether the parent gave it or an earlier run added it */
 		bool bHeld = false;
 
 		for (const FBPInterfaceDescription& Description : Blueprint->ImplementedInterfaces) {
@@ -395,9 +338,7 @@ int32 IBlueprintImporter::ConstructInterfaces() {
 }
 
 int32 IBlueprintImporter::ConstructBody() {
-	/* Before anything is laid out. An interface brings the graphs of everything it declares with
-	 * it, and those are the graphs the bytecode is read back into: added afterwards, every one of
-	 * them would already have been made again as a function of the blueprint's own. */
+	
 	{
 		const int32 Answered = ConstructInterfaces();
 		if (Answered > 0) {
@@ -405,7 +346,6 @@ int32 IBlueprintImporter::ConstructBody() {
 		}
 	}
 
-	/* Before the graphs, since a graph that starts one reads the pins it grew */
 	{
 		const int32 Timelines = ConstructTimelines();
 		if (Timelines > 0) {
@@ -413,7 +353,6 @@ int32 IBlueprintImporter::ConstructBody() {
 		}
 	}
 
-	/* What the blueprint does rather than what it is, and the one part read back from bytecode rather than copied */
 	const int32 Laid = GetSettings()->AssetSettings.ImportBlueprintCode ? ConstructGraphs() : 0;
 
 	if (!GetSettings()->AssetSettings.ImportBlueprintCode) {
@@ -422,7 +361,6 @@ int32 IBlueprintImporter::ConstructBody() {
 			TEXT("Import Blueprint Code is off, so what the blueprint does was not read back. Everything else about it came across."));
 	}
 
-	/* What survived, counted where it matters rather than where it was made */
 	if (const UEdGraph* Events = FBlueprintGraphs::Events(Blueprint)) {
 		int32 Standing = 0;
 
@@ -433,7 +371,6 @@ int32 IBlueprintImporter::ConstructBody() {
 		UE_LOG(LogReflection, Display, TEXT("%d timeline node(s) still in the event graph after laying it out"), Standing);
 	}
 
-	/* Said once both the variables and the graphs it names exist, since it is said over them */
 	{
 		const int32 Said = FBlueprintCookedMetaData::Apply(Blueprint, GetContainer());
 		if (Said > 0) {
@@ -441,7 +378,6 @@ int32 IBlueprintImporter::ConstructBody() {
 		}
 	}
 
-	/* After what the cook kept, so a function it already marked is where the marking starts from */
 	{
 		const int32 Safe = FBlueprintCookedMetaData::InferThreadSafety(Blueprint);
 		if (Safe > 0) {
@@ -449,14 +385,9 @@ int32 IBlueprintImporter::ConstructBody() {
 		}
 	}
 
-	/* A graph is only worth compiling once there is something in it */
 	if (Laid > 0) {
  		CompileBlueprintGuarded(Blueprint, EBlueprintCompileOptions::SkipGarbageCollection);
 
-		/* Off for now. The search is a compile per try and only moves where the events sit in the script,
-		 * which changes no behaviour, and it can cost half a minute an import. Set to true to match
-		 * entry offsets again. Even then it runs only where nobody is waiting on it: an import from
-		 * the open editor keeps the order it was laid in */
 		constexpr bool bMatchEventLayout = false;
 
 		if (bMatchEventLayout && AssetEntries.Num() > 0 && IsRunningCommandlet()) {
@@ -465,7 +396,6 @@ int32 IBlueprintImporter::ConstructBody() {
 			UE_LOG(LogReflection, Display, TEXT("%d of %d event(s) entered where the asset enters them"), Landed, AssetEntries.Num());
 		}
 
-		/* What the compile made of it, which is the thing a rebuilt graph is judged by */
 		if (const UBlueprintGeneratedClass* Compiled = Cast<UBlueprintGeneratedClass>(Blueprint->GeneratedClass)) {
 			for (TFieldIterator<UFunction> It(Compiled, EFieldIteratorFlags::ExcludeSuper); It; ++It) {
 				UE_LOG(LogReflection, Display, TEXT("compiled \"%s\" to %d byte(s) of script"), *It->GetName(), It->Script.Num());
@@ -473,26 +403,8 @@ int32 IBlueprintImporter::ConstructBody() {
 		}
 	}
 
-	/* Not new any more.
-	 *
-	 * A blueprint made from nothing is marked as just created, and the editor clears that the first
-	 * time somebody opens it after doing whatever it does for a blueprint nobody has seen yet. An
-	 * animation layer interface gets a layer made for it to start it off; others open on their
-	 * defaults with a function waiting to be named.
-	 *
-	 * One of these is made and saved without ever being opened, so the mark is still on it when it
-	 * reaches somebody, and they are offered a new layer for an asset that already has twenty-two.
-	 * It was new for as long as the import took, and the import is over. */
 	Blueprint->bIsNewlyCreated = false;
 
-	/* And never let one go without a class behind it.
-	 *
-	 * The editor asks whatever it is previewing whether it is one of these, and asks it of the
-	 * class the blueprint compiled to. Where there is no class it asks that of nothing and goes
-	 * down with it, which is what opening the asset does rather than anything the import says.
-	 *
-	 * Compiling is what makes the class, so anything still without one is compiled here. One that
-	 * cannot be made at all is said out loud, since the asset is going to be trouble either way. */
 	if (Blueprint->GeneratedClass == nullptr) {
 		CompileBlueprintGuarded(Blueprint, EBlueprintCompileOptions::SkipGarbageCollection);
 
@@ -513,9 +425,6 @@ int32 IBlueprintImporter::MatchEventLayout() {
 
 	if (EventGraph == nullptr || AssetEntries.Num() == 0) return 0;
 
-	/* How close the compiled class is. Every event entered at the asset's address counts, the rest by
-	 * how far off they are, and every statement beginning where one of the asset's does counts too,
-	 * since the events can all land with the runs between them still written in another order. */
 	const auto Measure = [this](int32& OutLanded, int64& OutOff) {
 		OutLanded = 0;
 		OutOff = 0;
@@ -543,7 +452,6 @@ int32 IBlueprintImporter::MatchEventLayout() {
 					if (AssetUbergraphStatements.Contains(Offset)) Matched++;
 				}
 
-				/* Each statement out of place weighs as one event off by a little */
 				OutOff += (int64)(FMath::Max(Seen, AssetUbergraphStatements.Num()) - Matched) * 4;
 				OutLanded -= (Matched == AssetUbergraphStatements.Num() && Seen == Matched) ? 0 : 1;
 			}
@@ -556,9 +464,6 @@ int32 IBlueprintImporter::MatchEventLayout() {
 		for (const TPair<FName, int32>& Wanted : AssetEntries) {
 			const UFunction* Stub = Compiled->FindFunctionByName(Wanted.Key, EIncludeSuperFlag::ExcludeSuper);
 
-			/* The address an event's function passes is the literal handed to its call into the event
-			 * graph. The engine only keeps it beside the function for an event that takes nothing, so
-			 * it is read out of the script, where every event has it. */
 			int32 Entered = INDEX_NONE;
 
 			if (Stub != nullptr) {
@@ -567,7 +472,7 @@ int32 IBlueprintImporter::MatchEventLayout() {
 
 				for (int32 At = 0; At + Span <= Script.Num(); ++At) {
 #if UE4_21_BELOW
-					/* No local final function opcode before 4.22 */
+					
 					if (Script[At] != EX_FinalFunction) continue;
 #else
 					if (Script[At] != EX_LocalFinalFunction && Script[At] != EX_FinalFunction) continue;
@@ -601,8 +506,6 @@ int32 IBlueprintImporter::MatchEventLayout() {
 
 	const int32 Count = EventGraph->Nodes.Num();
 
-	/* Bounded, since every try is a compile. A large widget takes long enough to compile that a count
-	 * alone lets this run for minutes, so the clock caps it as well */
 	int32 Tries = 0;
 	const int32 MostTries = FMath::Max(400, Count * Count * 3);
 	const double GiveUpAt = FPlatformTime::Seconds() + 30.0;
@@ -613,9 +516,7 @@ int32 IBlueprintImporter::MatchEventLayout() {
 		bMoved = false;
 
 		for (int32 From = 0; From < Count && !(BestLanded == AssetEntries.Num() && BestOff == 0) && Tries < MostTries; ++From) {
-			/* A node moves on its own, and also with the pure nodes that feed it. What a pure node
-			 * works out is written where the schedule reaches it, and the schedule reaches it right
-			 * behind whatever it reads, so moving it alone leaves it where its inputs pull it. */
+			
 			TArray<UEdGraphNode*> Block;
 
 			const TFunction<void(UEdGraphNode*)> Gather = [&Block, &Gather](UEdGraphNode* Node) {
@@ -663,7 +564,6 @@ int32 IBlueprintImporter::MatchEventLayout() {
 					CompileBlueprintGuarded(Blueprint, EBlueprintCompileOptions::SkipGarbageCollection);
 					Tries++;
 
-					/* Out of time spends the rest of the budget, which ends every loop above */
 					if (FPlatformTime::Seconds() >= GiveUpAt) Tries = MostTries;
 
 					int32 Landed = 0;
@@ -680,14 +580,12 @@ int32 IBlueprintImporter::MatchEventLayout() {
 						break;
 					}
 
-					/* No better, so everything goes back where it was */
 					EventGraph->Nodes = Before;
 				}
 			}
 		}
 	}
 
-	/* The class is left compiled from where the nodes ended up */
 	CompileBlueprintGuarded(Blueprint, EBlueprintCompileOptions::SkipGarbageCollection);
 
 	UE_LOG(LogReflection, Display, TEXT("laid the event graph out against the asset in %d compile(s)"), Tries);
@@ -696,20 +594,13 @@ int32 IBlueprintImporter::MatchEventLayout() {
 }
 
 int32 IBlueprintImporter::ConstructVariables() {
-	/* What the blueprint makes a property for on its own, which is not the same as what it declares.
-	 *
-	 * The construction script's components, the widget tree's widgets and a widget blueprint's
-	 * animations all get one when the blueprint compiles, even though the class writes them down
-	 * the same way it writes down
-	 * anything else. Declared as variables on top of that, the class carries two properties of one
-	 * name and whatever reads them by name gets the wrong one or stops on it. */
+	
 	TSet<FString> Components = FBlueprintVariables::GetComponentVariables(GetContainer());
 
 	Components.Append(FBlueprintVariables::GetWidgetVariables(GetContainer()));
 
 	TArray<TSharedPtr<FJsonValue>> Declared;
 
-	/* A blueprint that declared nothing of its own declares nothing here either */
 	for (const TSharedPtr<FJsonValue>& Value : FBlueprintVariables::GetDeclared(GetAssetExport(), GetContainer())) {
 		const TSharedPtr<FJsonObject> Property = Value.IsValid() ? Value->AsObject() : nullptr;
 
@@ -728,10 +619,8 @@ void IBlueprintImporter::ConstructScript() const {
 	
 	UBlueprintGeneratedClass* GeneratedClass = Cast<UBlueprintGeneratedClass>(Blueprint->GeneratedClass);
 
-	/* Destroy Construction Script */
 	{
-		/* The blueprint and its class can each hold a script, and before the first compile only the
-		 * blueprint does: both are cleared, or the one left keeps its templates in the class */
+		
 		TArray<USimpleConstructionScript*> PreviousScripts;
 		if (GeneratedClass->SimpleConstructionScript != nullptr) PreviousScripts.AddUnique(GeneratedClass->SimpleConstructionScript);
 		if (Blueprint->SimpleConstructionScript != nullptr) PreviousScripts.AddUnique(Blueprint->SimpleConstructionScript);
@@ -741,24 +630,16 @@ void IBlueprintImporter::ConstructScript() const {
 				if (Node != nullptr) MoveToTransientPackageAndRename(Node->ComponentTemplate);
 			}
 
-			/* Not among the nodes once the blueprint has a root of its own, but its template is
-			 * still in the class under the name every new script gives its default root */
 			if (USCS_Node* DefaultRoot = PreviousSimpleConstructionScript->GetDefaultSceneRootNode()) {
 				MoveToTransientPackageAndRename(DefaultRoot->ComponentTemplate);
 			}
 		}
 
-		/* A new script makes its default root the moment it is made inside a blueprint's class
-		 * (4.20 does it as the object is constructed), renaming it to DefaultSceneRoot_GEN_VARIABLE
-		 * in the class. Anything still holding that name there, from an earlier import or a script
-		 * that never reached the class, makes that rename fatal. */
 		{
 			const FName DefaultRootName(*(USceneComponent::GetDefaultSceneRootVariableName().ToString() + UActorComponent::ComponentTemplateNameSuffix));
 			if (UObject* Standing = StaticFindObjectFast(nullptr, GeneratedClass, DefaultRootName)) {
 				MoveToTransientPackageAndRename(Standing);
 
-				/* Made earlier in this import from the game's own default root: that export is
-				 * made again once the script is in, and lands on the root the script makes */
 				for (FUObjectExport* Each : GetContainer()->Exports) {
 					if (Each != nullptr && Each->Object == Standing) Each->Object = nullptr;
 				}
@@ -770,13 +651,6 @@ void IBlueprintImporter::ConstructScript() const {
 			for (USimpleConstructionScript* Script : PreviousScripts) Scripts.Add(Script);
 			MoveToTransientPackagesAndRename(Scripts);
 
-			/* What the class was keeping for the old script goes with it.
-			 *
-			 * A template that has been moved out is still one the class says it keeps, and the engine
-			 * refuses a class outright when it says it keeps something kept somewhere else. Refused, it
-			 * never picks up the components the new script gives it, every node that reads one is left
-			 * pointing at nothing, and the run falls apart: which is why importing an asset a second
-			 * time comes back worse than importing it once. */
 			const auto Forget = [GeneratedClass](auto& Kept) {
 				Kept.RemoveAll([GeneratedClass](const auto& Component) {
 					return Component == nullptr || Component->GetOuter() != GeneratedClass;
@@ -790,7 +664,6 @@ void IBlueprintImporter::ConstructScript() const {
 
 	FUObjectExport* Export = GetContainer()->GetExportByObjectPath(GetAssetDataAsValue().GetObject("SimpleConstructionScript"));
 
-	/* Spawn the new Construction Script */
 	USimpleConstructionScript* SimpleConstructionScript =
 		Cast<USimpleConstructionScript>(
 			GetObjectSerializer()->SpawnExport(Export)
@@ -803,24 +676,12 @@ void IBlueprintImporter::ConstructScript() const {
 
 	if (SimpleConstructionScript == nullptr) return;
 
-	/* Update SimpleConstructionScript on the Blueprint */
 	Blueprint->SimpleConstructionScript = SimpleConstructionScript;
 	GeneratedClass->SimpleConstructionScript = SimpleConstructionScript;
 
-	/* Engine Ensures */
 	SimpleConstructionScript->FixupRootNodeParentReferences();
 	SimpleConstructionScript->ValidateSceneRootNodes();
 
-	/* A node with nothing to copy is a component that never comes to exist.
-	 *
-	 * The template is an export of its own, and spawning it can come back with nothing where an
-	 * earlier import left an object still holding the name. Once that happens the class has no such
-	 * component, every node that reads one is left pointing at nothing, and the run falls apart:
-	 * which is why the same asset imported twice comes back right every other time.
-	 *
-	 * So a node left without one is given it outright: whatever holds the name is moved aside, and
-	 * the template is made where the class keeps it. */
-	/* Which of them a node has taken, so one template is never handed to two */
 	TSet<const FUObjectExport*> Spoken;
 
 	for (USCS_Node* Node : SimpleConstructionScript->GetAllNodes()) {
@@ -828,7 +689,6 @@ void IBlueprintImporter::ConstructScript() const {
 
 		FUObjectExport* Made = GetContainer()->Find(FName(*(Node->GetVariableName().ToString() + TEXT("_GEN_VARIABLE"))));
 
-		/* Named for the variable is only one of the ways a template is named. */
 		if (Made == nullptr || !Made->IsJsonValid()) {
 			Made = nullptr;
 
@@ -840,7 +700,6 @@ void IBlueprintImporter::ConstructScript() const {
 				if (Held == nullptr || !Held->IsJsonValid() || Held->Object != nullptr || Kindly.IsEmpty()) continue;
 				if (Spoken.Contains(Held)) continue;
 
-				/* Asked of what the export says it is rather than of the class it resolves to. */
 				FString Says;
 
 				if (!Held->JsonObject->TryGetStringField(TEXT("Type"), Says) || Says != Kindly) continue;
@@ -858,7 +717,6 @@ void IBlueprintImporter::ConstructScript() const {
 
 		if (Kind == nullptr || !Kind->IsChildOf(UActorComponent::StaticClass())) continue;
 
-		/* Kept under the name the asset gave it, since that is what everything else naming it says */
 		const FString Wanted = Made->GetName().ToString();
 
 		if (UObject* Holding = StaticFindObject(nullptr, GeneratedClass, *Wanted)) {
@@ -881,13 +739,6 @@ void IBlueprintImporter::ConstructScript() const {
 			*Node->GetVariableName().ToString(), *Wanted);
 	}
 
-	/* A component only the editor had.
-	 *
-	 * A component marked editor only is not in a cooked game: the cook threw its template away and
-	 * left the node, the variable and every line of script that reads the variable. A node with no
-	 * template makes no variable when the blueprint is compiled, so what reads it reads nothing and
-	 * a call made on it is a call on nobody. It is given back as the plain component its node says
-	 * it is, marked the way it must have been for the cook to drop it. What it was set to is gone. */
 	for (USCS_Node* Node : SimpleConstructionScript->GetAllNodes()) {
 		if (Node == nullptr || Node->ComponentTemplate != nullptr) continue;
 		if (Node->ComponentClass == nullptr || !Node->ComponentClass->IsChildOf(UActorComponent::StaticClass())) continue;
@@ -911,7 +762,6 @@ void IBlueprintImporter::ConstructScript() const {
 			*Node->GetVariableName().ToString(), *Node->ComponentClass->GetName());
 	}
 
-	/* A node the cook left without a name. */
 	{
 		TSet<FName> Taken;
 
@@ -978,7 +828,7 @@ public:
 };
 
 namespace {
-	/* The event the compiler left behind under a given name */
+	
 	UK2Node_CustomEvent* EventCalled(const UEdGraph* Graph, const FString& Called) {
 		for (UEdGraphNode* Held : Graph->Nodes) {
 			UK2Node_CustomEvent* Event = Cast<UK2Node_CustomEvent>(Held);
@@ -989,7 +839,6 @@ namespace {
 		return nullptr;
 	}
 
-	/* Puts one event where another stood, and hands on whatever came out of that one. */
 	void StandsFor(UEdGraph* Graph, UK2Node_Event* Made, UK2Node_CustomEvent* Stood) {
 		Made->NodePosX = Stood->NodePosX;
 		Made->NodePosY = Stood->NodePosY;
@@ -1010,10 +859,9 @@ namespace {
 	}
 }
 
-/* An event one of a widget's animations runs, which is written out as a plain event and a note. */
 int32 IBlueprintImporter::ConstructAnimationEvents() {
 #if UE4_21_BELOW
-	/* There is no widget animation event node to stand for these before 4.22 */
+	
 	return 0;
 #else
 	UEdGraph* EventGraph = FBlueprintGraphs::Events(Blueprint);
@@ -1037,7 +885,6 @@ int32 IBlueprintImporter::ConstructAnimationEvents() {
 
 			if (Called.IsEmpty()) continue;
 
-			/* The event the compiler left behind for it */
 			UK2Node_CustomEvent* Stood = EventCalled(EventGraph, Called);
 
 			if (Stood == nullptr) continue;
@@ -1049,13 +896,11 @@ int32 IBlueprintImporter::ConstructAnimationEvents() {
 			Runs->CreateNewGuid();
 			Runs->PostPlacedNewNode();
 
-			/* Said before the pins are grown, since what the node is comes from these */
 			Runs->AnimationPropertyName = FName(*One.GetString(TEXT("AnimationToBind")));
 			Runs->UserTag = FName(*One.GetString(TEXT("UserTag")));
 			Runs->SourceWidgetBlueprint = Owns;
 			Runs->CustomFunctionName = FName(*Called);
 
-			/* Started or finished, named the long way round in the export */
 			{
 				FString Says = One.GetString(TEXT("Action"));
 				if (!Says.IsEmpty() && Actions != nullptr) {
@@ -1086,7 +931,6 @@ int32 IBlueprintImporter::ConstructAnimationEvents() {
 #endif
 }
 
-/* An event one of the blueprint's own widgets or components runs, written out the same way. */
 int32 IBlueprintImporter::ConstructComponentEvents() {
 	UEdGraph* EventGraph = FBlueprintGraphs::Events(Blueprint);
 	UClass* Holds = Blueprint != nullptr ? Blueprint->GeneratedClass : nullptr;
@@ -1111,7 +955,6 @@ int32 IBlueprintImporter::ConstructComponentEvents() {
 
 			if (Stood == nullptr) continue;
 
-			/* The variable it binds on, and the delegate that variable's own class declares */
 			const FString On = One.GetString(TEXT("ComponentPropertyName"));
 			const FString Delegate = One.GetString(TEXT("DelegatePropertyName"));
 
@@ -1121,7 +964,6 @@ int32 IBlueprintImporter::ConstructComponentEvents() {
 				? FindFProperty<FMulticastDelegateProperty>(Binds->PropertyClass, *Delegate)
 				: nullptr;
 
-			/* Left as the plain event it arrived as, which still runs what it ran */
 			if (Binds == nullptr || Runs == nullptr) {
 				FImportIssues::Report(
 					EImportIssue::MissingClass,
@@ -1142,7 +984,6 @@ int32 IBlueprintImporter::ConstructComponentEvents() {
 
 			Made->InitializeComponentBoundEventParams(Binds, Runs);
 
-			/* Kept as the name the entry gives, which is the one the bytecode enters */
 			Made->CustomFunctionName = FName(*Called);
 
 			Made->AllocateDefaultPins();
@@ -1160,7 +1001,6 @@ int32 IBlueprintImporter::ConstructComponentEvents() {
 	return Put;
 }
 
-/* What a blueprint changed about a component it inherited rather than declared. */
 int32 IBlueprintImporter::ConstructOverriddenComponents() {
 	UBlueprintGeneratedClass* Made = Cast<UBlueprintGeneratedClass>(Blueprint != nullptr ? Blueprint->GeneratedClass : nullptr);
 
@@ -1185,7 +1025,6 @@ int32 IBlueprintImporter::ConstructOverriddenComponents() {
 
 		if (Named.IsEmpty()) continue;
 
-		/* The node the record means, looked for up the chain: the key is built from the node */
 		USCS_Node* Node = nullptr;
 
 		for (UClass* At = Made->GetSuperClass(); At != nullptr && Node == nullptr; At = At->GetSuperClass()) {
@@ -1208,7 +1047,6 @@ int32 IBlueprintImporter::ConstructOverriddenComponents() {
 
 		const FComponentKey Spot(Node);
 
-		/* One a previous import already made is the one to fill in again, rather than a second */
 		UActorComponent* Override = Handler->GetOverridenComponentTemplate(Spot);
 
 		if (Override == nullptr) {
@@ -1217,12 +1055,10 @@ int32 IBlueprintImporter::ConstructOverriddenComponents() {
 
 		if (Override == nullptr) continue;
 
-		/* Filled in from the template the record names, which is where the changed values are */
 		FUObjectExport* Says = GetContainer()->GetExportByObjectPath(One.GetObject(TEXT("ComponentTemplate")));
 
 		if (Says == nullptr || !Says->IsJsonValid()) continue;
 
-		/* Said to be this one, so anything pointing at that export reaches what the class keeps */
 		Says->Object = Override;
 
 		GetObjectSerializer()->DeserializeObjectProperties(Says->GetProperties(), Override);
@@ -1238,7 +1074,7 @@ int32 IBlueprintImporter::ConstructOverriddenComponents() {
 }
 
 void IBlueprintImporter::BorrowWidgetTree() {
-	/* Only a widget names a tree, and only one that names a tree it hasn't got needs this */
+	
 	if (!GetAssetDataAsValue().Has("WidgetTree")) return;
 
 	if (GetContainer()->GetExportByObjectPath(GetAssetDataAsValue().GetObject("WidgetTree"))->IsJsonValid()) return;
@@ -1251,12 +1087,6 @@ void IBlueprintImporter::ConstructWidgetTree() {
 
 	UWidgetBlueprint* WidgetBlueprint = Cast<UWidgetBlueprint>(Blueprint);
 
-	/* Said to keep a tree and not a widget blueprint.
-	 *
-	 * What kind of blueprint gets made comes from the class it says it comes from, so a parent that
-	 * did not resolve leaves an ordinary blueprint holding an export that describes a widget. There
-	 * is nowhere to put a tree on one of those, and reaching for the place it would go is reaching
-	 * off nothing. */
 	if (WidgetBlueprint == nullptr || WidgetBlueprint->WidgetTree == nullptr) {
 		FImportIssues::Report(
 			EImportIssue::Data,
@@ -1284,7 +1114,6 @@ void IBlueprintImporter::ConstructWidgetTree() {
 	
 	FUObjectExport* ClassDefaultObjectExport = GetClassDefaultObject(GetContainer(), GetAssetDataAsValue());
 
-	/* Same as above: the empty export is shared, so a miss here must not be written to */
 	if (ClassDefaultObjectExport->IsJsonValid()) {
 		ClassDefaultObjectExport->Object = WidgetBlueprint;
 	}
@@ -1303,17 +1132,10 @@ void IBlueprintImporter::ConstructWidgetTree() {
 		Export = GetContainer()->GetExportByObjectPath(GetAssetDataAsValue().GetObject("WidgetTree"));
 	}
 
-	/* Nothing here holds the tree.
-	 *
-	 * A widget only ever placed inside another one can be cooked as part of that one, leaving
-	 * this WidgetTree null and the tree itself in the containing asset. The settings say which
-	 * assets to look inside. */
 	if (Export->IsJsonInvalid() && BorrowedWidgetTree != nullptr) {
 		Export = BorrowedWidgetTree;
 	}
 
-	/* The empty export is shared by everything that asked for one and got nothing, so a miss
-	 * here must not be written into */
 	if (Export->IsJsonInvalid()) {
 		FImportIssues::Report(
 			EImportIssue::Data,
@@ -1335,7 +1157,6 @@ void IBlueprintImporter::ConstructWidgetTree() {
 		if (UObject* Object = GetObjectSerializer()->SpawnExport(DirectExport)) {
 			UWidgetAnimation* WidgetAnimation = Cast<UWidgetAnimation>(Object);
 
-			/* Not an animation, or one with nothing under it yet. */
 			if (WidgetAnimation == nullptr || WidgetAnimation->MovieScene == nullptr) {
 				FImportIssues::Report(
 					EImportIssue::Data,
@@ -1350,9 +1171,6 @@ void IBlueprintImporter::ConstructWidgetTree() {
 
 			WidgetBlueprint->Animations.Add(WidgetAnimation);
 
-			/* The engine finds possessables, spawnables and bindings by binary search on their GUIDs and only
-			 * sorts what was saved before they were kept sorted. A scene built here saves as current, so it
-			 * is sorted the way loading would have: left unsorted the bindings resolve to nothing. */
 			{
 				UMovieScene* SortedMovieScene = WidgetAnimation->MovieScene;
 				UClass* MovieSceneClass = UMovieScene::StaticClass();
@@ -1407,9 +1225,6 @@ void IBlueprintImporter::ConstructWidgetTree() {
 		}
 	});
 
-	/* What the widgets were bound to in the designer. A widget blueprint rebuilds its runtime bindings
-	 * from this list every compile, so leaving it empty drops them all. A function binding is found
-	 * again by name, which is all the cooked one has. */
 	WidgetBlueprint->Bindings.Empty();
 
 	for (const FUObjectJsonValueExport& Entry : GetAssetDataAsValue().GetArray("Bindings")) {
@@ -1429,11 +1244,7 @@ void IBlueprintImporter::ConstructWidgetTree() {
 	}
 }
 namespace {
-	/* Every function the compiler bound to something rather than anybody writing it.
-	 *
-	 * An animation node that works its inputs out each frame is given a function to work them out
-	 * in, and the node says which one by name. Nobody wrote it and there is no graph it belongs to,
-	 * so it is read off the asset rather than recognised by what it is called. */
+	
 	void Bound(const TSharedPtr<FJsonValue>& Value, TSet<FString>& Into) {
 		if (!Value.IsValid()) return;
 
@@ -1452,11 +1263,6 @@ namespace {
 		}
 	}
 
-	/* Whether a function is made of poses, which is what an animation graph is made of.
-	 *
-	 * A pose is not a value a graph hands about; it is the thing an animation graph is. A function
-	 * that takes one or hands one back was drawn as an animation graph rather than written as a
-	 * function, and what the class carries for it is not a graph to lay back out. */
 	bool Poses(const TArray<TSharedPtr<FJsonValue>>& Declared) {
 		for (const TSharedPtr<FJsonValue>& Value : Declared) {
 			const TSharedPtr<FJsonObject> Property = Value.IsValid() ? Value->AsObject() : nullptr;
@@ -1469,7 +1275,6 @@ namespace {
 
 			FString Named;
 
-			/* Both the pose kinds end the same way, which is what says it is one */
 			if ((*Struct)->TryGetStringField(TEXT("ObjectName"), Named) && Named.EndsWith(TEXT("PoseLink'"))) return true;
 		}
 
@@ -1488,40 +1293,26 @@ int32 IBlueprintImporter::ConstructGraphs() {
 
 	int32 Placed = 0;
 
-	/* Anything done to the blueprint that is not a node being laid out. A graph made, an event
-	 * written or taken back out is worth a compile on its own, since none of it reaches the class
-	 * the blueprint generates until one happens. */
 	int32 Changed = 0;
 
 	TArray<TSharedPtr<FBytecodeGraph>> Builders;
 
-	/* The events are laid out into the one graph they were all written in, so it is built last and
-	 * entered once per event rather than once */
-	/* Whether anything was made that the class does not know about yet */
 	bool bSignatures = false;
 
 	TSharedPtr<FBytecodeGraph> Ubergraph;
 	TArray<TPair<FString, FBlueprintGraphs::FWritten>> Events;
 
-	/* Where in the ubergraph each stretch that is a graph of its own begins */
 	TArray<int32> Handlers;
 
-	/* The ubergraph as it was read, since those stretches are laid out from it a second time */
 	TArray<FUObjectJsonValueExport> Ubergraphed;
 
-	/* Where each timeline picks its run back up, against the node and the way out of it */
 	TArray<TTuple<int32, TWeakObjectPtr<UK2Node>, FName>> Resumed;
 	TMap<FString, TArray<TSharedPtr<FJsonValue>>> Signatures;
 
-	/* What each event says about itself, which is where whether it runs on other machines is kept */
 	TMap<FString, FString> Said;
 
-	/* Which parameter each function is handed its world context through, where any is. The entry
-	 * node of a static function makes that pin itself, so declaring one as well leaves the function
-	 * taking it twice and the signature no longer matching what the script calls. */
 	const TMap<FString, FString> Contexts = FBlueprintCookedMetaData::WorldContexts(GetContainer());
 
-	/* Said once over the whole asset, since a node names its function wherever it happens to sit */
 	TSet<FString> Compilers;
 
 	for (const TSharedPtr<FJsonValue>& Value : GetContainer()->JsonObjects) {
@@ -1535,26 +1326,10 @@ int32 IBlueprintImporter::ConstructGraphs() {
 
 		const FString Name = Export->GetName().ToString();
 
-		/* The compiler's way into a stretch of the ubergraph, rather than a graph of its own.
-		 *
-		 * A node whose inputs have to be worked out is given a handler that does nothing but jump
-		 * into the ubergraph at the address its stretch begins. Read as a function it is a graph
-		 * named after the node's guid holding a single call; what is worth having is the address,
-		 * and which graph that stretch belongs to is settled once the ubergraph is known.
-		 *
-		 * Asked before anything else, since the node it was made for names it as the function it is
-		 * bound to, which is what the compiler's own are told apart by. */
 		if (Name.StartsWith(TEXT("EvaluateGraphExposedInputs"))) {
 			for (const FUObjectJsonValueExport& One : Export->GetArray(TEXT("ScriptBytecode"))) {
 				if (!One.Has(TEXT("Function")) || !One.Has(TEXT("Parameters"))) continue;
 
-				/* Told apart by what it calls rather than by how it calls it.
-				 *
-				 * The same jump is written as a plain call by one build and as a virtual one by
-				 * another, and a call is spelled either as a bare name or as a reference carrying
-				 * the class it is on. Read by the opcode, a build that spells it the other way has
-				 * no handlers at all and every stretch they would have accounted for is laid out
-				 * among the events instead, as a run of reads wired to nothing. */
 				FString Calls;
 
 				if (One.JsonObject.IsValid() && One.JsonObject->HasTypedField<EJson::String>(TEXT("Function"))) {
@@ -1575,17 +1350,12 @@ int32 IBlueprintImporter::ConstructGraphs() {
 			continue;
 		}
 
-		/* Written by the compiler for a node to work its inputs out in, rather than by anybody */
 		if (Compilers.Contains(Name)) continue;
 
 		const FUObjectJsonValueExport Function(Export->JsonObject);
 
-		/* What a dispatcher hands over is declared as a function of its own, and it is not one: */
 		if (Name.EndsWith(TEXT("__DelegateSignature")) && FBlueprintGraphs::Reads(Function).Kind != FBlueprintGraphs::EWritten::Event) continue;
 
-		/* What the function keeps of its own, and what it takes: an older asset writes both out as
-		 * exports of their own and names them from the function's Children rather than writing
-		 * them into it */
 		TArray<TSharedPtr<FJsonValue>> Declared = FBlueprintVariables::GetDeclared(Export->JsonObject, GetContainer());
 
 		TArray<FUObjectJsonValueExport> Locals;
@@ -1594,13 +1364,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 			Locals.Add(FUObjectJsonValueExport(Local));
 		}
 
-		/* Not everything the class carries was written as a function, and which it was is read from
-		 * the function rather than guessed from its name */
-		/* And drawn as an animation layer rather than written as a function.
-		 *
-		 * A blueprint that answers for a layer interface is given those graphs by the interface, so
-		 * making them here would be a second copy of each. An interface is where they are declared
-		 * in the first place, and skipping them there leaves it declaring nothing. */
 		if (Poses(Declared)) {
 			if (Blueprint->BlueprintType != BPTYPE_Interface) continue;
 
@@ -1619,16 +1382,10 @@ int32 IBlueprintImporter::ConstructGraphs() {
 			continue;
 		}
 
-		/* Handed the world it runs in, which the entry node asks for itself.
-		 *
-		 * A static function's entry node makes that pin whether or not anybody declared one, so a
-		 * function declaring it as well takes it twice and no longer answers to what calls it. The
-		 * metadata names it where the cook kept any; where it did not, the engine fixes the name,
-		 * and a static function is the only kind given one. */
 		FString Handing = Contexts.FindRef(Name);
 
 		if (Handing.IsEmpty() && Function.GetString(TEXT("FunctionFlags")).Contains(TEXT("FUNC_Static"))) {
-			/* Named by UK2Node_FunctionEntry, which keeps it to itself */
+			
 			Handing = TEXT("__WorldContext");
 		}
 
@@ -1648,9 +1405,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 
 		const FBlueprintGraphs::FWritten Written = FBlueprintGraphs::Reads(Function);
 
-		/* What a timeline calls as it plays reads as an event, and it is not one: nobody wrote it,
-		 * and what it runs was drawn coming out of the timeline. So it is taken as a way into the
-		 * ubergraph like an event is, entered through the timeline's own pin. */
 		if (const TPair<TWeakObjectPtr<UK2Node>, FName>* Resuming = Resumes.Find(FName(*Name))) {
 			if (Written.Kind == FBlueprintGraphs::EWritten::Event && Resuming->Key.IsValid()) {
 				Resumed.Emplace(Written.EntryPoint, Resuming->Key, Resuming->Value);
@@ -1667,8 +1421,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 			continue;
 		}
 
-		/* The graph it was written in, which a recreated blueprint has only where its parent gave
-		 * it one. Everything else the blueprint added has to be made again before it can be filled. */
 		UEdGraph* Graph = nullptr;
 
 		if (Written.Kind == FBlueprintGraphs::EWritten::Ubergraph) {
@@ -1685,16 +1437,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 				}
 			}
 
-			/* Left alone where the graph is not one of these to lay out.
-			 *
-			 * A blueprint keeps graphs that were never written as statements: an animation graph is
-			 * a pose built out of nodes, and a state machine is a machine, and the class carries a
-			 * function for each of them all the same. Read as bytecode they come back as the little
-			 * the compiler left behind, and what was actually drawn is cleared away first.
-			 *
-			 * Which is which is the graph's own answer: a graph written as statements is an
-			 * ordinary one, and a graph that means something else brings a schema of its own to
-			 * say so. */
 			if (Graph != nullptr && Graph->GetSchema() != nullptr && Graph->GetSchema()->GetClass() != UEdGraphSchema_K2::StaticClass()) {
 				continue;
 			}
@@ -1727,7 +1469,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 
 		Made->SetObjectSerializer(GetObjectSerializer());
 
-		/* Whatever the timelines hand out, said to every graph that might read it */
 		for (const TPair<FString, TPair<TWeakObjectPtr<UK2Node>, FName>>& Handout : Handouts) {
 			if (Handout.Value.Key.IsValid()) {
 				Made->HandOverTrack(Handout.Key, Handout.Value.Key.Get(), Handout.Value.Value);
@@ -1746,17 +1487,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 		Builders.Add(Made);
 	}
 
-	/* The stretches of the ubergraph that were never drawn in the event graph.
-	 *
-	 * A transition rule is a graph of its own with its own result node, and the compiler writes it
-	 * into the ubergraph like everything else, entered only by the handler made for it. Laid out
-	 * with the events it lands among them as a run nothing reaches, ending in a node built to
-	 * stand for the result node the transition already has.
-	 *
-	 * Which stretch is which is not guessed: the handler names where it begins, the stretch runs to
-	 * the return that ends it, and what it sets on the way says whose it is. That last part is why
-	 * the node's guid in the handler's name is never needed it names an editor node, and nothing
-	 * cooked can be matched against one. */
 	TArray<TSharedPtr<FBytecodeGraph>> Rules;
 
 	UE_LOG(LogReflection, Display, TEXT("%d stretch(es) of the ubergraph are entered by a handler, and %d node member(s) are answered through a pin"), Handlers.Num(), Decides.Num());
@@ -1778,13 +1508,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 
 			if (At == INDEX_NONE) continue;
 
-			/* Where the handler's way in is only a jump, the stretch is wherever it lands.
-			 *
-			 * The compiler is as free to put a rule's working out ahead of its own way in as
-			 * anywhere else, and then the way in is nothing but a jump back to it. Read from the
-			 * jump, the stretch stops before it has begun and the rule is left among the events
-			 * with nothing to decide. A jump with nothing before it is no part of what the rule
-			 * works out, so the stretch begins where it goes. */
 			for (int32 Hops = 0; Hops < Ubergraphed.Num() && Ubergraphed[At].GetString(TEXT("Token")) == TEXT("EX_Jump"); ++Hops) {
 				const int32 Landing = Ubergraphed[At].GetInteger(TEXT("CodeOffset"), INDEX_NONE);
 
@@ -1804,28 +1527,10 @@ int32 IBlueprintImporter::ConstructGraphs() {
 				From = Landing;
 			}
 
-			/* How far the stretch runs, which is only knowable while it runs straight.
-			 *
-			 * A stretch is a run of statements one after another, ending in the write that says
-			 * what it was worked out for. That holds only while nothing jumps: the compiler is free
-			 * to put the working out anywhere and jump to it, and where it does, the statements
-			 * after the address belong to whatever happened to be written next.
-			 *
-			 * Read as though it ran straight regardless, a stretch that begins with a jump swallows
-			 * everything to the end of the ubergraph so every graph it is laid into gets almost
-			 * the whole blueprint, and everything it is left out of loses it. Better to leave a
-			 * stretch where it was written than to take the wrong half of the graph with it. */
 			int32 To = INDEX_NONE;
 
 			const FDecided* Into = nullptr;
 
-			/* Every member the one handler writes, not just the first.
-			 *
-			 * A node fed two members from one struct (a blend space's X and Y off the halves of a
-			 * Vector2D, say) has a single handler that breaks the struct once and writes both,
-			 * one after the other, before jumping back out. Stopped at the first write, only that
-			 * pin is answered: the other is left hidden among the events and the node reads zero
-			 * there every frame, which for a blend space is one whole axis standing still. */
 			TArray<const FDecided*> Also;
 
 			for (int32 Index = At; Index < Ubergraphed.Num(); ++Index) {
@@ -1833,14 +1538,12 @@ int32 IBlueprintImporter::ConstructGraphs() {
 
 				const FString Token = One.GetString(TEXT("Token"));
 
-				/* Where it stops running straight, there is no telling what is still its own */
 				if (Token == TEXT("EX_Jump") || Token == TEXT("EX_JumpIfNot") || Token == TEXT("EX_ComputedJump")
 					|| Token == TEXT("EX_PushExecutionFlow") || Token == TEXT("EX_PopExecutionFlow")
 					|| Token == TEXT("EX_PopExecutionFlowIfNot")) {
 					break;
 				}
 
-				/* What it sets, where what it sets is a member of something the class carries */
 				const FUObjectJsonValueExport Variable = One.GetObject(TEXT("Variable"));
 
 				if (Variable.GetString(TEXT("Token")) == TEXT("EX_StructMemberContext")) {
@@ -1852,7 +1555,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 						if (Says.Owner == Owner && Says.Member == FName(*Member)) {
 							Into = &Says;
 
-							/* The write is the end of it, and nothing past it was worked out here */
 							To = One.GetInteger(TEXT("StatementIndex"), INDEX_NONE);
 
 							break;
@@ -1865,8 +1567,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 				if (Token == TEXT("EX_Return") || Token == TEXT("EX_EndOfScript")) break;
 			}
 
-			/* Read on past the first write while it still runs straight, taking every further
-			 * write onto the same node. One onto another node is somebody else's, and ends it. */
 			if (Into != nullptr) {
 				int32 Index = INDEX_NONE;
 
@@ -1944,7 +1644,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 				UE_LOG(LogReflection, Display, TEXT("%d..%d also decides '%s.%s'"), From, To, *More->Owner, *More->Member.ToString());
 			}
 
-			/* And out of the events, where it was never written */
 			Ubergraph->LeaveOut(From, To);
 
 			Rules.Add(Made);
@@ -1954,21 +1653,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 		}
 	}
 
-	/* What only the compiler's own way in ever reaches.
-	 *
-	 * Everything a blueprint runs is written into the one ubergraph, and not all of it was written
-	 * by anybody: an input worked out for an animation node goes in there too, reached only by the
-	 * handler made for it and by nothing an event can get to. Laid out with the rest, it comes back
-	 * as reads and arithmetic standing among the events, attached to nothing anyone wrote.
-	 *
-	 * Which statements those are cannot be read off an address: the compiler puts a stretch
-	 * wherever it likes and jumps to it, so a stretch is not the run of statements after its own
-	 * address. What does say is where the run can get to so the run is followed, from the events
-	 * and from the handlers separately, and what only a handler reaches is left out.
-	 *
-	 * Taken that way round on purpose. Missing something a handler reaches leaves a little of its
-	 * working out lying about, which is untidy; mistaking something an event reaches for a
-	 * handler's would take a piece of the blueprint with it, so anything both can reach is kept. */
 	if (Ubergraph.IsValid() && Handlers.Num() > 0 && Ubergraphed.Num() > 0) {
 		TMap<int32, int32> Where;
 
@@ -1992,7 +1676,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 
 					const FString Token = One.GetString(TEXT("Token"));
 
-					/* Where it goes, and where it may go as well as carrying on */
 					if (Token == TEXT("EX_Jump")) {
 						At = One.GetInteger(TEXT("CodeOffset"), INDEX_NONE);
 
@@ -2008,7 +1691,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 						break;
 					}
 
-					/* Otherwise it carries on to whatever was written next */
 					if (!Ubergraphed.IsValidIndex(*Index + 1)) break;
 
 					At = Ubergraphed[*Index + 1].GetInteger(TEXT("StatementIndex"), INDEX_NONE);
@@ -2044,12 +1726,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 		UE_LOG(LogReflection, Display, TEXT("%d statement(s) of the ubergraph are the compiler's own working out, and are left out of the events"), Left);
 	}
 
-	/* The delegates the blueprint declares.
-	 *
-	 * A dispatcher is neither a variable nor a function: it is a delegate other things bind to, and
-	 * the class carries it among its properties while what it hands over is declared as a function
-	 * named after it. Without it, everything that binds to one or broadcasts one is pointing at a
-	 * delegate the class does not have. */
 	for (const TSharedPtr<FJsonValue>& Value : FBlueprintVariables::GetDeclared(GetAssetExport(), GetContainer())) {
 		const TSharedPtr<FJsonObject> Property = Value.IsValid() ? Value->AsObject() : nullptr;
 
@@ -2081,7 +1757,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 		if (bMade) bSignatures = true;
 	}
 
-	/* Every event is a way into the ubergraph, at the address its own function passes along */
 	if (Ubergraph.IsValid()) {
 		UEdGraph* EventGraph = FBlueprintGraphs::Events(Blueprint);
 
@@ -2097,13 +1772,9 @@ int32 IBlueprintImporter::ConstructGraphs() {
 
 			EnteredInOrder.Add(TPair<int32, UEdGraphNode*>(Event.Value.EntryPoint, Node));
 
-			/* Sent where the asset said it was sent. An event somebody made is run where it was
-			 * called unless it was marked to go to the server, an owning client or everyone, and
-			 * read back without that mark it quietly stops reaching anywhere but here. */
 			if (UK2Node_CustomEvent* Custom = Cast<UK2Node_CustomEvent>(Node)) {
 				const FString& Flags = Said.FindRef(Event.Key);
 
-				/* Named rather than braced, which is what the pair's own constructor asks for */
 				const TPair<const TCHAR*, EFunctionFlags> Marks[] = {
 					TPair<const TCHAR*, EFunctionFlags>(TEXT("FUNC_NetMulticast"), FUNC_NetMulticast),
 					TPair<const TCHAR*, EFunctionFlags>(TEXT("FUNC_NetServer"), FUNC_NetServer),
@@ -2131,9 +1802,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 			}
 		}
 
-		/* Laid out in the order the asset enters them. The compiler writes each event's run in the order
-		 * its node sits in the graph, so made in any other order the same code comes back arranged
-		 * differently and a run the asset fell into takes a jump instead. */
 		if (EventGraph != nullptr) {
 			EnteredInOrder.StableSort([](const TPair<int32, UEdGraphNode*>& One, const TPair<int32, UEdGraphNode*>& Other) {
 				return One.Key < Other.Key;
@@ -2156,10 +1824,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 			Changed++;
 		}
 
-		/* What the editor puts in a new blueprint to be helpful: a node for each of the events its
-		 * parent offers most often, sat there waiting to be used. An event node compiles to an
-		 * event whether or not anything runs from it, so leaving one the game's class never carried
-		 * would put a function in the class that was never there. */
 		Changed += FBlueprintGraphs::RemoveUnwrittenEvents(EventGraph, Written);
 	} else if (Events.Num() > 0) {
 		FImportIssues::Report(
@@ -2169,24 +1833,9 @@ int32 IBlueprintImporter::ConstructGraphs() {
 		);
 	}
 
-	/* Everything the functions keep of their own is declared first and settled with a compile, since
-	 * declaring one lays the graph out again and would undo anything already placed */
-	/* Emptied before anything is settled, so what is compiled below is these graphs as they are
-	 * about to be written and not as the run before left them */
 	for (const TSharedPtr<FBytecodeGraph>& Builder : Builders) {
 		Builder->Clear();
 	}
-
-	/* A stretch never clears the graph it lays into.
-	 *
-	 * Clearing is what a graph does to itself before it is written: everything in it came from the
-	 * last run and is about to be written again. A stretch is not that it is a run of statements
-	 * being laid into a graph that belongs to something else and is already full of it.
-	 *
-	 * Cleared anyway, the first stretch to land in a graph empties it: an animation graph loses
-	 * every pose and every node in it, and what is left is the reads that stretch was made of,
-	 * standing in an empty graph. Whoever owns the graph has already emptied it if it needed
-	 * emptying. */
 
 	int32 Declared = 0;
 
@@ -2194,21 +1843,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 		Declared += Builder->DeclareLocals();
 	}
 
-	/* Settled before anything is laid out.
-	 *
-	 * A call to one of these is laid out from the function's signature as the class carries it, and
-	 * what a graph says its function takes and gives back only reaches the class when the blueprint
-	 * is compiled. Laid out before that, every call comes back without the pins for whatever the
-	 * function was given or hands back, and the reader has to refresh the node by hand to see them. */
-	/* Settled before the compile, over every animation graph the blueprint holds.
-	 *
-	 * An animation graph answers through exactly one output pose, and the compiler does not report
-	 * a graph that does not: it asserts, and takes the editor with it. It asserts in three separate
-	 * places, one of which is reached only while conforming a layer to the interface that declares
-	 * it, so a graph nothing here ever touched can still be the one that stops it.
-	 *
-	 * Which is why this is done here rather than where the graphs are filled in. The compile is
-	 * what cannot survive the wrong shape, so the shape is settled on the way into it. */
 	{
 		TArray<UEdGraph*> Every;
 		Blueprint->GetAllGraphs(Every);
@@ -2229,8 +1863,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 				continue;
 			}
 
-			/* Whichever one something was built into, since one with nothing feeding it answers
-			 * nothing and only the compiler would ever notice the difference */
 			const auto IsFed = [](const UAnimGraphNode_Root* Pose) {
 				for (const UEdGraphPin* Pin : Pose->Pins) {
 					if (Pin != nullptr && Pin->LinkedTo.Num() > 0) return true;
@@ -2253,20 +1885,8 @@ int32 IBlueprintImporter::ConstructGraphs() {
 		}
 	}
 
-	/* Always, and not only where something new was made.
-	 *
-	 * Every node is laid out from what the class carries: a call from its signature, a variable read
-	 * from the property behind it. The construction script hands the class its components, the
-	 * graphs hand it their signatures, and neither reaches it until it is compiled.
-	 *
-	 * Made conditional, a second import of the same asset finds its graphs already there, compiles
-	 * nothing, and lays every node out against a class that has not caught up: the same asset comes
-	 * back differently depending on what the run before it left behind. */
 	{
-		/* Const correctness is a check the editor makes, not something cooked into the asset. A const function
-		 * that calls one of the blueprint's own non-const functions compiled for the build it came from, which
-		 * an older asset does with only a warning, and the cook keeps no trace of which kind it was. Enforced
-		 * here, the call is an error and the whole blueprint compiles to empty functions. */
+		
 		TArray<UK2Node_FunctionEntry*> Entries;
 		for (UEdGraph* Function : Blueprint->FunctionGraphs) {
 			if (Function != nullptr) Function->GetNodesOfClass<UK2Node_FunctionEntry>(Entries);
@@ -2282,8 +1902,6 @@ int32 IBlueprintImporter::ConstructGraphs() {
 		Placed += Builder->Build();
 	}
 
-	/* Laid out last, since a rule reads what the ubergraph works out and the graph it belongs to
-	 * only holds the node it answers through */
 	for (const TSharedPtr<FBytecodeGraph>& Rule : Rules) {
 		Placed += Rule->Build();
 	}
@@ -2304,14 +1922,9 @@ int32 IBlueprintImporter::ConstructTimelines() {
 
 		const FUObjectJsonValueExport Held(Export->GetProperties());
 
-		/* What the node is called. The template beside it is named after the same thing with a
-		 * suffix the engine puts on, so the name to build from is the one written inside. */
 		const bool bNamesItself = Held.Has(TEXT("VariableName"));
 		FString Called = bNamesItself ? Held.GetString(TEXT("VariableName")) : FString();
 
-		/* Older templates never wrote it down: the engine worked it out from the template's own
-		 * name each time, by taking the same suffix back off. The suffix is spelled out because
-		 * UTimelineTemplate::TemplatePostfix, which holds it, is not exported to plugins. */
 		if (Called.IsEmpty()) {
 			Called = Export->GetName().ToString();
 			Called.RemoveFromEnd(TEXT("_Template"));
@@ -2329,14 +1942,6 @@ int32 IBlueprintImporter::ConstructTimelines() {
 
 		Export->Object = Template;
 
-		/* The curves first, and made here rather than fetched.
-		 *
-		 * A track names its curve, and the curve is kept inside this same asset rather than being
-		 * an asset of its own. Left to be resolved as an ordinary reference it is looked for in the
-		 * project, not found, and asked of the cloud by the path it sits at, which is the path of
-		 * the blueprint being imported: the import starts again from the top, reaches this same
-		 * line, and does it all over until the stack gives out. Made first, the reference is
-		 * answered from memory and never leaves. */
 		for (FUObjectExport* Curve : GetContainer()->Exports) {
 			if (Curve == nullptr || !Curve->IsJsonValid() || Curve->Object != nullptr) continue;
 			if (!Curve->GetType().ToString().StartsWith(TEXT("Curve"))) continue;
@@ -2344,30 +1949,12 @@ int32 IBlueprintImporter::ConstructTimelines() {
 			GetObjectSerializer()->SpawnExport(Curve);
 		}
 
-		/* Said whole rather than field by field. How long it runs, whether it loops, every track
-		 * and the curve behind it, and the names of the two functions it calls are all written out
-		 * beside it, and reading them one by one here would only be a shorter list than the one the
-		 * engine already knows how to fill in. */
 		GetObjectSerializer()->DeserializeObjectProperties(Export->GetProperties(), Template);
 
-		/* An older template keeps none of the names worked out from its own: the direction, the two
-		 * functions it calls and the property each track writes to. Each is built from the
-		 * timeline's name and the guid just read, so they are worked out again now, the way the
-		 * engine does when a template is pasted in, and the script's reads of them line up. */
 		if (!bNamesItself) {
 			Template->PostEditImport();
 		}
 
-		/* The order the tracks are shown in, which the cook does not keep.
-		 *
-		 * A timeline node grows one pin per track, and it reads them off this order rather than off
-		 * the tracks themselves. The order is editor-only data, so a cooked template arrives with
-		 * every track intact and nothing saying how to show them: the node comes back with its ways
-		 * in and out and not one of its tracks. Put back in the order the tracks are kept in, which
-		 * is the order they were added. */
-/* 4.26 is where a timeline template started keeping this order at all. Before it the node
- * grows its pins from the track arrays themselves, so a cooked template needs nothing put
- * back. */
 #if !UE4_25_BELOW
 		if (Template->GetNumDisplayTracks() == 0) {
 			for (int32 Index = 0; Index < Template->EventTracks.Num(); ++Index) {
@@ -2388,7 +1975,6 @@ int32 IBlueprintImporter::ConstructTimelines() {
 		}
 #endif
 
-		/* And the node that starts it, which is what somebody actually drew */
 		if (Events != nullptr) {
 			UK2Node_Timeline* Node = nullptr;
 
@@ -2419,13 +2005,10 @@ int32 IBlueprintImporter::ConstructTimelines() {
 			Node->bIgnoreTimeDilation = Template->bIgnoreTimeDilation;
 			Node->TimelineGuid = Template->TimelineGuid;
 
-			/* Laid out from the template, since its pins are one per track */
 			Node->ReconstructNode();
 
-			/* And said, so the script's reads of each track land on the pin it was drawn as rather
-			 * than on the property the timeline keeps it in */
 #if UE4_21_BELOW
-			/* A track only learned its own names in 4.22; before that the template names them */
+			
 			for (const FTTFloatTrack& Track : Template->FloatTracks) {
 				Handouts.Add(Template->GetTrackPropertyName(Track.TrackName).ToString(), TPair<TWeakObjectPtr<UK2Node>, FName>(Node, Track.TrackName));
 			}
@@ -2453,9 +2036,6 @@ int32 IBlueprintImporter::ConstructTimelines() {
 
 			Handouts.Add(Template->GetDirectionPropertyName().ToString(), TPair<TWeakObjectPtr<UK2Node>, FName>(Node, TEXT("Direction")));
 
-			/* And what it calls as it plays. A timeline runs those two the way an event is run,
-			 * so each is a way into the ubergraph, entered through the pin it stands for rather
-			 * than through an event of its own. Both names are the template's own. */
 			if (const UEdGraphPin* Playing = Node->GetUpdatePin()) {
 				Resumes.Add(Template->GetUpdateFunctionName(), TPair<TWeakObjectPtr<UK2Node>, FName>(Node, Playing->PinName));
 			}
@@ -2464,7 +2044,6 @@ int32 IBlueprintImporter::ConstructTimelines() {
 				Resumes.Add(Template->GetFinishedFunctionName(), TPair<TWeakObjectPtr<UK2Node>, FName>(Node, Done->PinName));
 			}
 
-			/* And everything it calls out as it passes, each a way out of the node */
 #if UE4_21_BELOW
 			for (int32 Index = 0; Index < Template->EventTracks.Num(); ++Index) {
 				Resumes.Add(Template->GetEventTrackFunctionName(Index), TPair<TWeakObjectPtr<UK2Node>, FName>(Node, Template->EventTracks[Index].TrackName));

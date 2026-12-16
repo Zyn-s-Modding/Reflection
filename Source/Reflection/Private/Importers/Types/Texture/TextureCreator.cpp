@@ -7,6 +7,7 @@
 #include "Engine/TextureLightProfile.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/VolumeTexture.h"
+#include "MediaTexture.h"
 #include "Factories/TextureFactory.h"
 #include "Factories/TextureRenderTargetFactoryNew.h"
 #include "Math/Float16.h"
@@ -39,6 +40,10 @@ bool FTextureCreator::Create(const FString& Type, const TSharedPtr<FJsonObject>&
 
 	if (Type == TEXT("TextureRenderTarget2D") || Type == TEXT("CanvasRenderTarget2D")) {
 		return CreateRenderTarget2D(OutTexture, Export);
+	}
+
+	if (Type == TEXT("MediaTexture")) {
+		return CreateMediaTexture(OutTexture, Export);
 	}
 
 	UE_LOG(LogReflection, Error, TEXT("\"%s\" is a %s, which has no texture creator"), *AssetName, *Type);
@@ -354,6 +359,20 @@ bool FTextureCreator::CreateRenderTarget2D(UTexture*& OutRenderTarget2D, const T
 #endif
 
 	OutRenderTarget2D = RenderTarget2D;
+
+	return true;
+}
+
+bool FTextureCreator::CreateMediaTexture(UTexture*& OutMediaTexture, const TSharedPtr<FJsonObject>& Export) {
+	UMediaTexture* MediaTexture = NewObject<UMediaTexture>(Package, *AssetName, RF_Standalone | RF_Public);
+
+	if (MediaTexture == nullptr) {
+		return false;
+	}
+
+	DeserializeTexture(MediaTexture, Export);
+
+	OutMediaTexture = MediaTexture;
 
 	return true;
 }

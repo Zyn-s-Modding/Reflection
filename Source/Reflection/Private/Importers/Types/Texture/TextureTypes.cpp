@@ -14,6 +14,7 @@ const TArray<FString>& FTextureTypes::All() {
 		TEXT("TextureRenderTarget2D"),
 		TEXT("CanvasRenderTarget2D"),
 		TEXT("TextureLightProfile"),
+		TEXT("MediaTexture"),
 	};
 
 	return Types;
@@ -24,7 +25,7 @@ bool FTextureTypes::IsSupported(const FString& Type) {
 }
 
 bool FTextureTypes::HasPixelPayload(const FString& Type) {
-	return Type != TEXT("TextureRenderTarget2D") && Type != TEXT("CanvasRenderTarget2D");
+	return Type != TEXT("TextureRenderTarget2D") && Type != TEXT("CanvasRenderTarget2D") && Type != TEXT("MediaTexture");
 }
 
 const TCHAR* FTextureTypes::PixelContentType(const FString& Type, const TSharedPtr<FJsonObject>& Export) {

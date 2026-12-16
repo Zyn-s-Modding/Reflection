@@ -93,49 +93,37 @@ struct FForEachLoopMacro final : FMacroPattern {
 
 		if (!Carry()) return false;
 
-		FUObjectJsonValueExport GetCall;
-		bool bLetWrapped = false;
+		const int32 Raising = Raise == INDEX_NONE ? INDEX_NONE : IndexOfAddress(Statements, Raise);
 
-		{
-			const FUObjectJsonValueExport& Stmt = Statements[Look];
-			const FUObjectJsonValueExport Reading = Stmt.Has(TEXT("ContextExpression")) ? Stmt.GetObject(TEXT("ContextExpression")) : Stmt;
+		auto ElementOf = [&](const FUObjectJsonValueExport& Statement) {
+			const FUObjectJsonValueExport Reading = Statement.Has(TEXT("ContextExpression")) ? Statement.GetObject(TEXT("ContextExpression")) : Statement;
 
-			if (CallsTo(Reading) == TEXT("Array_Get")) {
-				GetCall = Reading;
-			} else if (IsLet(TokenOf(Stmt)) && Stmt.Has(TEXT("Expression"))) {
-				const FUObjectJsonValueExport Expr = Stmt.GetObject(TEXT("Expression"));
-				const FUObjectJsonValueExport Inner = Expr.Has(TEXT("ContextExpression")) ? Expr.GetObject(TEXT("ContextExpression")) : Expr;
+			if (CallsTo(Reading) != TEXT("Array_Get")) return FString();
 
-				if (CallsTo(Inner) == TEXT("Array_Get")) {
-					GetCall = Inner;
-					bLetWrapped = true;
-				}
-			}
+			const TArray<FUObjectJsonValueExport> Got = Reading.Has(TEXT("Parameters")) ? Reading.GetArray(TEXT("Parameters")) : TArray<FUObjectJsonValueExport>();
+
+			if (Got.Num() < 3 || ReadFrom(Got[1]) != Index) return FString();
+
+			const FString Array = ReadFrom(Got[0]);
+
+			if (!Same(Got[0], Measured[0]) && (Array.IsEmpty() || Array != ReadFrom(Measured[0]))) return FString();
+
+			return ReadFrom(Got[2]);
+		};
+
+		for (int32 Body = Look; Raising != INDEX_NONE && Body < Raising; ++Body) {
+			const FString Element = ElementOf(Statements[Body]);
+
+			if (!Element.IsEmpty()) Out.Handouts.Add(Element, TEXT("Array Element"));
 		}
 
-		if (GetCall.JsonObject.IsValid()) {
-			const TArray<FUObjectJsonValueExport> Got = GetCall.Has(TEXT("Parameters")) ? GetCall.GetArray(TEXT("Parameters")) : TArray<FUObjectJsonValueExport>();
+		if (!ElementOf(Statements[Look]).IsEmpty()) {
+			Inside.Add(Where);
 
-			auto SameArray = [&]() { const FString A = ReadFrom(Got[0]); return !A.IsEmpty() && A == ReadFrom(Measured[0]); };
-
-			const int32 MinParams = bLetWrapped ? 2 : 3;
-
-			if (Got.Num() >= MinParams && (Same(Got[0], Measured[0]) || SameArray()) && ReadFrom(Got[1]) == Index) {
-				const FString Element = bLetWrapped ? WrittenTo(Statements[Look]) : ReadFrom(Got[2]);
-
-				if (!Element.IsEmpty()) {
-					Out.Handouts.Add(Element, TEXT("Array Element"));
-				}
-
-				Inside.Add(Where);
-
-				if (!Carry()) return false;
-			}
+			if (!Carry()) return false;
 		}
 
 		Out.Leads.Add(TEXT("LoopBody"), Where);
-
-		const int32 Raising = Raise == INDEX_NONE ? INDEX_NONE : IndexOfAddress(Statements, Raise);
 
 		if (Raising == INDEX_NONE || !IsLet(TokenOf(Statements[Raising]))) return false;
 		if (CallsTo(Statements[Raising].GetObject(TEXT("Expression"))) != TEXT("Add_IntInt")) return false;

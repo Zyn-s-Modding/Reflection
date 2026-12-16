@@ -331,6 +331,9 @@ public class Reflection : ModuleRules {
 		PrivateDependencyModuleNames.Add("AssetDefinition");
 #endif
 
+		/* UMediaTexture and UMediaPlayer, which a material showing video refers to */
+		PrivateDependencyModuleNames.Add("MediaAssets");
+
 		/* Where the rig importer is not built, these are still what a graph is drawn with */
 		if (bRigVM && !bControlRig) {
 			PrivateDependencyModuleNames.AddRange(new[] {
