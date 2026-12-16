@@ -3218,7 +3218,7 @@ UK2Node* FBytecodeGraph::PlaceCall(const FUObjectJsonValueExport& Expression, UE
 			continue;
 		}
 
-		if (Pin == nullptr && Value.Has(TEXT("Variable")) && Function->HasMetaData(FBlueprintMetadata::MD_ExpandEnumAsExecs)) {
+		if ((Pin == nullptr || Pin->bHidden) && Value.Has(TEXT("Variable")) && Function->HasMetaData(FBlueprintMetadata::MD_ExpandEnumAsExecs)) {
 			TArray<FString> Spread;
 			Function->GetMetaData(FBlueprintMetadata::MD_ExpandEnumAsExecs).ParseIntoArray(Spread, TEXT(","), true);
 
@@ -5228,6 +5228,8 @@ void FBytecodeGraph::FindMacros() {
 
 	bLookedForMacros = true;
 
+	TSet<int32> Recomputed;
+
 	for (int32 Index = 0; Index < Statements.Num(); ++Index) {
 		
 		if (Skipped.Contains(Index)) continue;
@@ -5240,7 +5242,7 @@ void FBytecodeGraph::FindMacros() {
 			bool bTaken = false;
 
 			for (const int32 Inside : Match.Internal) {
-				if (Skipped.Contains(Inside)) {
+				if (Skipped.Contains(Inside) && !Recomputed.Contains(Inside)) {
 					bTaken = true;
 
 					break;
@@ -5264,6 +5266,7 @@ void FBytecodeGraph::FindMacros() {
 
 			for (const int32 Again : Match.Absorbed) {
 				Passable.Add(Again);
+				Recomputed.Add(Again);
 			}
 
 			for (const TPair<FString, FName>& Handout : Match.Handouts) {
@@ -5298,7 +5301,9 @@ UEdGraphPin* FBytecodeGraph::MacroPin(UK2Node* Node, const FName Named, const EE
 	for (UEdGraphPin* Pin : Node->Pins) {
 		if (Pin == nullptr || Pin->Direction != Direction) continue;
 
-		if (Pin->PinName.ToString().Replace(TEXT(" "), TEXT("")).Equals(Wanted, ESearchCase::IgnoreCase)) return Pin;
+		const FString Spelled = Pin->PinName.ToString().Replace(TEXT(" "), TEXT(""));
+
+		if (Spelled.Equals(Wanted, ESearchCase::IgnoreCase) || Spelled.Equals(TEXT("b") + Wanted, ESearchCase::IgnoreCase)) return Pin;
 	}
 
 	return nullptr;
@@ -5356,6 +5361,16 @@ void FBytecodeGraph::MakeMacros() {
 		for (const TPair<FString, FName>& Handout : Match.Value.Handouts) {
 			if (UEdGraphPin* Pin = MacroPin(Node, Handout.Value, EGPD_Output)) {
 				Locals.Add(Handout.Key, Pin);
+			}
+		}
+
+		for (const TPair<FName, FUObjectJsonValueExport>& Input : Match.Value.Inputs) {
+			const FString Constant = MacroReading::TokenOf(Input.Value);
+
+			if (Constant != TEXT("EX_True") && Constant != TEXT("EX_False") && Constant != TEXT("EX_IntConst") && Constant != TEXT("EX_ByteConst") && Constant != TEXT("EX_FloatConst")) continue;
+
+			if (UEdGraphPin* Pin = MacroPin(Node, Input.Key, EGPD_Input)) {
+				ApplyLiteral(Pin, Read(Input.Value).Literal);
 			}
 		}
 
@@ -5613,11 +5628,23 @@ int32 FBytecodeGraph::Build() {
 		if (bFlushesOther) {
 			const FString Flushed = MacroReading::NamedProperty(Statement.GetObject(TEXT("ObjectExpression")).GetObject(TEXT("Variable")));
 
+			int32 Followed = 0;
+
 			for (int32 Ahead = Index + 1; Statements.IsValidIndex(Ahead); ++Ahead) {
 				const FUObjectJsonValueExport& Next = Statements[Ahead];
 				const FString Going = MacroReading::TokenOf(Next);
 
 				if (Going == TEXT("EX_CallMath")) continue;
+
+				if (Going == TEXT("EX_Jump") && Followed++ < 4) {
+					const int32 Landed = MacroReading::IndexOfAddress(Statements, Next.GetInteger(TEXT("CodeOffset"), -1));
+
+					if (Landed == INDEX_NONE) break;
+
+					Ahead = Landed - 1;
+
+					continue;
+				}
 
 				if ((Going == TEXT("EX_Context") || Going == TEXT("EX_Context_FailSilent"))
 					&& MacroReading::TokenOf(Next.GetObject(TEXT("ObjectExpression"))) == TEXT("EX_ObjectConst")
@@ -5657,11 +5684,23 @@ int32 FBytecodeGraph::Build() {
 
 		if (Token != TEXT("EX_FinalFunction") || !Called.EndsWith(TEXT("Actor:FlushNetDormancy'"))) continue;
 
+		int32 Followed = 0;
+
 		for (int32 Ahead = Index + 1; Statements.IsValidIndex(Ahead); ++Ahead) {
 			const FUObjectJsonValueExport& Next = Statements[Ahead];
 			const FString Going = MacroReading::TokenOf(Next);
 
 			if (Going == TEXT("EX_CallMath")) continue;
+
+			if (Going == TEXT("EX_Jump") && Followed++ < 4) {
+				const int32 Landed = MacroReading::IndexOfAddress(Statements, Next.GetInteger(TEXT("CodeOffset"), -1));
+
+				if (Landed == INDEX_NONE) break;
+
+				Ahead = Landed - 1;
+
+				continue;
+			}
 
 			if ((Going == TEXT("EX_Context") || Going == TEXT("EX_Context_FailSilent"))
 				&& MacroReading::TokenOf(Next.GetObject(TEXT("ObjectExpression"))) == TEXT("EX_ObjectConst")

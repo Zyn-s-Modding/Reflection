@@ -362,6 +362,8 @@ namespace {
 			return true;
 		}
 
+		if (Node->FindPin(Named, Direction) != nullptr) return false;
+
 		Node->CreateUserDefinedPin(Named, Type, Direction);
 
 		return true;

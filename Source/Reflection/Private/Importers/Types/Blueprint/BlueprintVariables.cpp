@@ -474,7 +474,7 @@ int32 FBlueprintVariables::Construct(UBlueprint* Blueprint, const TArray<TShared
 					FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
 				}
 
-				if ((ReadPropertyFlags(Property) & CPF_ExposeOnSpawn) != 0 && !Blueprint->NewVariables[Existing].HasMetaData(FBlueprintMetadata::MD_ExposeOnSpawn)) {
+				if ((ReadPropertyFlags(Property) & CPF_ExposeOnSpawn) != 0 && Blueprint->NewVariables[Existing].GetMetaData(FBlueprintMetadata::MD_ExposeOnSpawn) != TEXT("true")) {
 					Blueprint->NewVariables[Existing].SetMetaData(FBlueprintMetadata::MD_ExposeOnSpawn, TEXT("true"));
 				}
 

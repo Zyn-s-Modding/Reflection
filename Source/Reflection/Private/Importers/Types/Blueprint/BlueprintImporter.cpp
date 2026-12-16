@@ -332,7 +332,46 @@ int32 IBlueprintImporter::ConstructInterfaces() {
 
 		if (bHeld || (Blueprint->ParentClass != nullptr && Blueprint->ParentClass->ImplementsInterface(Interface))) continue;
 
-		if (FBlueprintEditorUtils::ImplementNewInterface(Blueprint, Interface->GetFName())) {
+		TArray<UEdGraph*> Aside;
+
+		for (TFieldIterator<UFunction> It(Interface); It; ++It) {
+			for (UEdGraph* Held : Blueprint->FunctionGraphs) {
+				if (Held != nullptr && Held->GetFName() == It->GetFName()) Aside.Add(Held);
+			}
+		}
+
+		TArray<FName> Names;
+
+		for (UEdGraph* Held : Aside) {
+			Names.Add(Held->GetFName());
+
+			Blueprint->FunctionGraphs.Remove(Held);
+
+			Held->Rename(*MakeUniqueObjectName(Held->GetOuter(), UEdGraph::StaticClass(), *(Held->GetName() + TEXT("_Aside"))).ToString(), nullptr, REN_DontCreateRedirectors | REN_NonTransactional | REN_ForceNoResetLoaders);
+		}
+
+		const bool bImplemented = FBlueprintEditorUtils::ImplementNewInterface(Blueprint, Interface->GetFName());
+
+		for (int32 At = 0; At < Aside.Num(); ++At) {
+			for (FBPInterfaceDescription& Description : Blueprint->ImplementedInterfaces) {
+				for (int32 Made = Description.Graphs.Num() - 1; Made >= 0; --Made) {
+					UEdGraph* Standing = Description.Graphs[Made];
+
+					if (Standing == nullptr || Standing->GetFName() != Names[At]) continue;
+
+					Description.Graphs.RemoveAt(Made);
+
+					Standing->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional | REN_ForceNoResetLoaders);
+					Standing->MarkPendingKill();
+				}
+			}
+
+			Aside[At]->Rename(*Names[At].ToString(), nullptr, REN_DontCreateRedirectors | REN_NonTransactional | REN_ForceNoResetLoaders);
+
+			Blueprint->FunctionGraphs.AddUnique(Aside[At]);
+		}
+
+		if (bImplemented) {
 			UE_LOG(LogReflection, Display, TEXT("\"%s\" answers for \"%s\""), *GetAssetName(), *Interface->GetName());
 
 			Added++;
@@ -396,6 +435,19 @@ int32 IBlueprintImporter::ConstructInterfaces() {
 			UE_LOG(LogReflection, Display, TEXT("\"%s\" was a function of its own, and is taken back as what \"%s\" declares"), *Called, *Description.Interface->GetName());
 
 			Added++;
+		}
+
+		for (UEdGraph* Answering : Description.Graphs) {
+			if (Answering == nullptr) continue;
+
+			for (UEdGraphNode* Node : Answering->Nodes) {
+				UK2Node_FunctionTerminator* Terminator = Cast<UK2Node_FunctionTerminator>(Node);
+
+				if (Terminator == nullptr || Terminator->UserDefinedPins.Num() == 0) continue;
+
+				Terminator->UserDefinedPins.Empty();
+				Terminator->ReconstructNode();
+			}
 		}
 	}
 
