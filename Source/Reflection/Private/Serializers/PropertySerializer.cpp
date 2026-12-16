@@ -1,4 +1,4 @@
-﻿/* Copyright Reflection Contributors 2024-2026 */
+﻿
 
 #include "Serializers/PropertySerializer.h"
 #include "Importers/Constructor/ImportIssues.h"
@@ -13,14 +13,12 @@
 #include "Internationalization/StringTableRegistry.h"
 #include "Misc/Base64.h"
 
-/* Struct Serializers */
 #include "Distributions.h"
 
 #if ENGINE_UE4
 #include "MaterialExpressionIO.h"
 #endif
 
-/* Reached through for its outputs, which a forward declaration cannot answer for */
 #include "Materials/MaterialExpression.h"
 
 #include "MovieSceneSection.h"
@@ -39,11 +37,10 @@
 #include "Settings/Runtime.h"
 #include "Utilities/AssetPaths.h"
 
-/* Said at Log rather than Error, or nothing below an error is ever seen */
 DECLARE_LOG_CATEGORY_CLASS(LogReflectionPropertySerializer, Log, All);
 
 namespace {
-	/* Whether a reference has something to point at, without making it point at it. */
+	
 	bool AlreadyHere(const FSoftObjectPath& Reference) {
 		if (Reference.ResolveObject() != nullptr) {
 			return true;
@@ -54,10 +51,6 @@ namespace {
 		return PackageFileOf(Reference.GetLongPackageName(), Held);
 	}
 
-	/* A soft reference, out of whichever way the export wrote it: an object with AssetPathName and
-	 * SubPathString, one naming an export the way a hard reference does, one with the asset path
-	 * split into its package and asset, or the path on its own as a string. Kind is what the
-	 * reference says it names, where it says. False where the value is no reference at all. */
 	bool ReadSoftReferenceValue(const TSharedRef<FJsonValue>& Value, FString& OutPath, FString& OutSubPath, FString& OutKind) {
 		OutPath.Reset();
 		OutSubPath.Reset();
@@ -79,7 +72,6 @@ namespace {
 
 		if ((*Fields)->TryGetStringField(TEXT("AssetPathName"), OutPath)) return true;
 
-		/* The asset path as the two names it is kept as since 5.1, written out or as one string */
 		{
 			const TSharedPtr<FJsonValue> Asset = (*Fields)->TryGetField(TEXT("AssetPath"));
 			if (Asset.IsValid()) {
@@ -97,7 +89,6 @@ namespace {
 			}
 		}
 
-		/* Named the way every other reference is named, rather than written as a path */
 		FString Named;
 		FString Where;
 
@@ -107,10 +98,8 @@ namespace {
 			Named.Split(TEXT("'"), &Named, nullptr, ESearchCase::CaseSensitive, ESearchDir::FromEnd);
 		}
 
-		/* The package, which is the path as far as the export it names */
 		Where.Split(TEXT("."), &Where, nullptr);
 
-		/* Inside is inside, however it is spelled: what follows the asset is a subobject of it */
 		Named = Named.Replace(TEXT("."), TEXT(":"));
 
 		{
@@ -127,12 +116,6 @@ namespace {
 		return true;
 	}
 
-	/* Where a soft reference the game wrote points in this project, and the asset brought in where
-	 * it isn't here yet.
-	 *
-	 * The asset lands where the redirects put it, so the path is put through them the same way. An
-	 * asset that has to be fetched is asked for by the path the game keeps it at, and the reference
-	 * is pointed at whatever came back, which is where it really landed. */
 	FSoftObjectPath PlaceSoftReference(const FString& InPath, const FString& InSubPath, const FString& Kind) {
 		FString Path = InPath;
 		FString SubPath = InSubPath;
@@ -147,7 +130,6 @@ namespace {
 			}
 		}
 
-		/* A subobject written onto the end of the path rather than beside it */
 		{
 			int32 Colon;
 			if (SubPath.IsEmpty() && Path.FindLastChar(TEXT(':'), Colon) && Colon > Path.Find(TEXT("."))) {
@@ -170,10 +152,8 @@ namespace {
 
 		FSoftObjectPath Reference = Join(Here);
 
-		/* Code is never fetched, and anything already here is what it points at */
 		if (Here.StartsWith(TEXT("/Script/")) || AlreadyHere(Reference)) return Reference;
 
-		/* The game's own spelling of it, which is the only one the cloud answers to */
 		FString Asked = Path;
 
 		{
@@ -190,7 +170,6 @@ namespace {
 
 		if (!Asked.Split(TEXT("."), &Package, &Asset) || Asset.IsEmpty()) return Reference;
 
-		/* Only the asset: anything inside it comes in with it */
 		Asset.Split(TEXT(":"), &Asset, nullptr);
 
 		if (UObject* Landed = IImporter::DownloadWrapper(TObjectPtr<UObject>(), Kind, Asset, Package).Get()) {
@@ -200,10 +179,8 @@ namespace {
 		return Reference;
 	}
 
-	/* The components being filled in right now, innermost last. */
 	TArray<UObject*> GBeingFilled;
 
-	/* Marks one as being filled for as long as the call filling it is running. */
 	struct FFillScope {
 		explicit FFillScope(UObject* InObject) : Object(InObject) { GBeingFilled.Add(Object); }
 
@@ -212,11 +189,6 @@ namespace {
 		UObject* Object;
 	};
 
-	/* An entry of a string table, kept as a reference to the table where the table can be had.
-	 *
-	 * The table is an asset, and its id is where it is kept, so it is brought in where the project
-	 * has not got it. A reference to a table or an entry that isn't there shows as missing, so
-	 * without one the words the export carries are used instead. */
 	bool ReadStringTableText(const FJsonObject& Fields, FString Table, FText& Out) {
 		FString Key;
 		Fields.TryGetStringField(TEXT("Key"), Key);
@@ -230,7 +202,6 @@ namespace {
 				if (LoadObjectByPath<UObject>(Table) == nullptr) {
 					IImporter::DownloadWrapper(TObjectPtr<UObject>(), TEXT("StringTable"), Name, Package);
 
-					/* Loaded for the registry to find it by */
 					LoadObjectByPath<UObject>(Table);
 				}
 			}
@@ -259,11 +230,9 @@ namespace {
 		return true;
 	}
 
-	/* Text, which an export writes as the pieces it was made from and each kind carries its own */
 	bool ReadText(const TSharedPtr<FJsonValue>& Value, FText& Out) {
 		if (!Value.IsValid() || Value->IsNull()) return false;
 
-		/* Written the way the engine writes text out, or as the words alone */
 		if (Value->Type == EJson::String) {
 			const FString Written = Value->AsString();
 
@@ -280,7 +249,6 @@ namespace {
 
 		if (!Value->TryGetObject(Fields)) return false;
 
-		/* The same in every language, and written as null where it says nothing */
 		if ((*Fields)->HasField(TEXT("CultureInvariantString"))) {
 			FString Words;
 			(*Fields)->TryGetStringField(TEXT("CultureInvariantString"), Words);
@@ -306,7 +274,7 @@ namespace {
 				(*Fields)->TryGetStringField(TEXT("Key"), Key);
 
 	#if UE5_8_BEYOND
-				/* ForUseOnlyByLocMacroAndGraphNodeTextLiterals_CreateText was removed in 5.8 */
+				
 				Out = FText::FromString(Words);
 	#else
 				Out = Key.IsEmpty()
@@ -318,8 +286,80 @@ namespace {
 			}
 		}
 
-		/* Made from another text, by filling in a pattern or changing its case. What was filled in
-		 * isn't rebuilt, but the words it was made from are kept */
+		{
+			const TSharedPtr<FJsonObject>* Source = nullptr;
+
+			if ((*Fields)->TryGetObjectField(TEXT("SourceValue"), Source)) {
+				FString Kind;
+				(*Source)->TryGetStringField(TEXT("Type"), Kind);
+
+				FNumberFormattingOptions Options;
+				const TSharedPtr<FJsonObject>* Formatting = nullptr;
+
+				if ((*Fields)->TryGetObjectField(TEXT("FormatOptions"), Formatting)) {
+					const FJsonObject& Format = **Formatting;
+
+					bool Flag;
+					if (Format.TryGetBoolField(TEXT("AlwaysSign"), Flag)) Options.AlwaysSign = Flag;
+					if (Format.TryGetBoolField(TEXT("UseGrouping"), Flag)) Options.UseGrouping = Flag;
+
+					int32 Digits;
+					if (Format.TryGetNumberField(TEXT("MinimumIntegralDigits"), Digits)) Options.MinimumIntegralDigits = Digits;
+					if (Format.TryGetNumberField(TEXT("MaximumIntegralDigits"), Digits)) Options.MaximumIntegralDigits = Digits;
+					if (Format.TryGetNumberField(TEXT("MinimumFractionalDigits"), Digits)) Options.MinimumFractionalDigits = Digits;
+					if (Format.TryGetNumberField(TEXT("MaximumFractionalDigits"), Digits)) Options.MaximumFractionalDigits = Digits;
+
+					FString Rounding;
+					if (Format.TryGetStringField(TEXT("RoundingMode"), Rounding)) {
+						const TPair<const TCHAR*, ERoundingMode> Modes[] = {
+							MakeTuple(TEXT("HalfToEven"), ERoundingMode::HalfToEven),
+							MakeTuple(TEXT("HalfFromZero"), ERoundingMode::HalfFromZero),
+							MakeTuple(TEXT("HalfToZero"), ERoundingMode::HalfToZero),
+							MakeTuple(TEXT("FromZero"), ERoundingMode::FromZero),
+							MakeTuple(TEXT("ToZero"), ERoundingMode::ToZero),
+							MakeTuple(TEXT("ToNegativeInfinity"), ERoundingMode::ToNegativeInfinity),
+							MakeTuple(TEXT("ToPositiveInfinity"), ERoundingMode::ToPositiveInfinity),
+						};
+
+						for (const TPair<const TCHAR*, ERoundingMode>& Mode : Modes) {
+							if (Rounding.EndsWith(Mode.Key)) Options.RoundingMode = Mode.Value;
+						}
+					}
+				}
+
+				FString Named;
+				(*Fields)->TryGetStringField(TEXT("TargetCulture"), Named);
+
+				const FCulturePtr Culture = Named.IsEmpty() ? FCulturePtr() : FInternationalization::Get().GetCulture(Named);
+
+				FString Currency;
+				(*Fields)->TryGetStringField(TEXT("CurrencyCode"), Currency);
+
+				const TSharedPtr<FJsonValue> Number = (*Source)->TryGetField(TEXT("Value"));
+
+				if (Number.IsValid() && Number->Type == EJson::Number) {
+					const bool bWhole = Kind == TEXT("Int") || Kind == TEXT("UInt");
+					const double Exact = Number->AsNumber();
+
+					if (!Currency.IsEmpty()) {
+						Out = bWhole
+							? FText::AsCurrencyBase(static_cast<int64>(Exact), Currency, Culture)
+							: FText::AsCurrency(Exact, Currency, &Options, Culture);
+					} else if (Kind == TEXT("UInt")) {
+						Out = FText::AsNumber(static_cast<uint64>(Exact), &Options, Culture);
+					} else if (Kind == TEXT("Int")) {
+						Out = FText::AsNumber(static_cast<int64>(Exact), &Options, Culture);
+					} else if (Kind == TEXT("Float")) {
+						Out = FText::AsNumber(static_cast<float>(Exact), &Options, Culture);
+					} else {
+						Out = FText::AsNumber(Exact, &Options, Culture);
+					}
+
+					return true;
+				}
+			}
+		}
+
 		for (const TCHAR* From : { TEXT("SourceFmt"), TEXT("SourceText") }) {
 			if ((*Fields)->HasField(From) && ReadText((*Fields)->TryGetField(From), Out)) {
 				FImportIssues::Report(EImportIssue::Data, TEXT("Formatted text was imported as the text it was made from"), Out.ToString());
@@ -332,7 +372,6 @@ namespace {
 	}
 }
 
-/* A tag the game had and this project has not. */
 static FGameplayTag RequestOrMakeGameplayTag(const FString& Named) {
 	if (Named.IsEmpty() || Named == TEXT("None")) return FGameplayTag();
 
@@ -357,26 +396,15 @@ static FGameplayTag RequestOrMakeGameplayTag(const FString& Named) {
 	return Asked;
 }
 
-/* Material Attributes ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
-
 namespace {
-	/* 4.25 ~~> 425, 5.3 ~~> 503. Only ever compared against another one of these. */
+	
 	constexpr int32 ToVersionKey(const int32 Major, const int32 Minor) {
 		return Major * 100 + Minor;
 	}
 
-	/* The outputs of a BreakMaterialAttributes node, in the order the node lists them, against the
-	 * engines each one is there for. Read out of the engine sources rather than worked out from a
-	 * material: 4.16 through 5.7 all lay the common attributes out in this same relative order and
-	 * only ever add one or drop one, which is the whole reason an index recorded against one
-	 * engine can be named on another.
-	 *
-	 * Anisotropy and Tangent arrive in 4.25, ShadingModel in 4.23, Displacement in 5.3.
-	 * WorldDisplacement and TessellationMultiplier leave with tessellation in 5.0. */
 	struct FBreakAttributeSlot {
 		const TCHAR* Name;
 
-		/* Version keys, 0 meaning no bound on that end */
 		int32 First;
 		int32 Last;
 
@@ -417,7 +445,6 @@ namespace {
 		{ TEXT("Displacement"),           503, 0   },
 	};
 
-	/* What the engine the json came from called the output sitting at this index */
 	FString GetSourceBreakOutputName(const int32 OutputIndex) {
 		if (OutputIndex < 0 || GReflectionRuntime.MajorVersion <= 0 || GReflectionRuntime.MinorVersion < 0) {
 			return FString();
@@ -442,9 +469,6 @@ namespace {
 		return FString();
 	}
 
-	/* Where the same attribute sits on the node this engine built, asked of the node itself. The
-	 * outputs are named in the constructor of every version, so this side needs nothing written
-	 * down: whatever this engine put in the list is what the index has to end up matching. */
 	int32 FindBreakOutputIndex(const UMaterialExpression* Break, const FString& Name) {
 		for (int32 Index = 0; Index < Break->Outputs.Num(); Index++) {
 			if (OutputNameToString(Break->Outputs[Index].OutputName) == Name) {
@@ -455,13 +479,6 @@ namespace {
 		return INDEX_NONE;
 	}
 
-	/* An input reading a BreakMaterialAttributes names its attribute by position, and the list it
-	 * is a position into is not the same list on every engine. Ported straight across, an input
-	 * lands on whichever attribute happens to sit at that index here, which is the graph coming
-	 * out wired one or two pins off all the way down.
-	 *
-	 * The index is turned back into the attribute it meant on the engine that wrote it, then asked
-	 * for again by name here. */
 	void RemapBreakMaterialAttributesOutput(FExpressionInput* Input) {
 		if (Input == nullptr || Input->Expression == nullptr) {
 			return;
@@ -473,16 +490,12 @@ namespace {
 
 		const FString AttributeName = GetSourceBreakOutputName(Input->OutputIndex);
 
-		/* No metadata to say which engine this came from, so there is nothing to map between */
 		if (AttributeName.IsEmpty()) {
 			return;
 		}
 
 		const int32 TargetIndex = FindBreakOutputIndex(Input->Expression, AttributeName);
 
-		/* An attribute this engine does not have. Leaving the index where it is would read some
-		 * unrelated attribute instead, and there is no honest answer to give, so the wire comes
-		 * off and the input falls back to whatever the node it sits on defaults to.  */
 		if (TargetIndex == INDEX_NONE) {
 			UE_LOG(LogReflectionPropertySerializer, Warning, TEXT("Disconnected a material attribute input: this engine has no \"%s\""), *AttributeName);
 
@@ -496,15 +509,12 @@ namespace {
 	}
 }
 
-/* The property where it points at an object, held outright or through an interface. Both are read
- * the same way; only writing the answer back differs. */
 static const FProperty* PointsAtObject(const FProperty* Property) {
 	if (Property->IsA<FObjectPropertyBase>() || Property->IsA<FInterfaceProperty>()) return Property;
 
 	return nullptr;
 }
 
-/* What it holds now. An interface keeps the object beside a pointer into the part answering for it. */
 static UObject* PointedObject(const FProperty* Property, const void* Value) {
 	if (const FObjectPropertyBase* AsObject = CastField<const FObjectPropertyBase>(Property)) {
 		return AsObject->GetObjectPropertyValue(Value);
@@ -517,7 +527,6 @@ static UObject* PointedObject(const FProperty* Property, const void* Value) {
 	return nullptr;
 }
 
-/* And what it will take, which is a class either way */
 static UClass* PointedClass(const FProperty* Property) {
 	if (const FObjectPropertyBase* AsObject = CastField<const FObjectPropertyBase>(Property)) {
 		return AsObject->PropertyClass;
@@ -530,18 +539,8 @@ static UClass* PointedClass(const FProperty* Property) {
 	return nullptr;
 }
 
-/* An object property takes whatever pointer it is handed without checking the type, so anything
- * that resolves to the wrong class lands in the property and is only discovered when something
- * calls through it, by which point the editor is already gone. */
 static void SetObjectPropertyValueChecked(const FProperty* Property, void* OutValue, UObject* Object) {
-	/* A subobject the class made for itself is part of what the object is, and plenty of the engine
-	 * reaches through one without checking: a material function asked for its expressions casts
-	 * onto whatever is in EditorOnlyData and takes nothing for an answer. A reference that came
-	 * across as nothing is not a reason to take that away, so it is left where it is.
-	 *
-	 * Anything living under another object rather than under a package is one of these, however it
-	 * was made. A material function makes its editor data in PostInitProperties rather than as a
-	 * default subobject, and it is no less part of the function for that. */
+	
 	if (Object == nullptr) {
 		const UObject* Current = PointedObject(Property, OutValue);
 
@@ -555,7 +554,7 @@ static void SetObjectPropertyValueChecked(const FProperty* Property, void* OutVa
 	{
 		const UClass* Wanted = PointedClass(Property);
 		if (Object != nullptr && Wanted != nullptr) {
-			/* An interface is implemented, not derived from */
+			
 			const bool bTakes = AsInterface != nullptr
 				? Object->GetClass()->ImplementsInterface(Wanted)
 				: Object->IsA(Wanted);
@@ -586,10 +585,7 @@ static void SetObjectPropertyValueChecked(const FProperty* Property, void* OutVa
 }
 
 void UPropertySerializer::RemapConvertOutput(const UStruct* Struct, void* StructValue) const {
-	/* Matched by shape rather than by type: an expression connects through FExpressionInput, the
-	 * material's own inputs through FColorMaterialInput and friends, and which of those are
-	 * separate reflected structs (and whether they share a reflected base) changes by version.
-	 * Everything that carries a connection has both of these. */
+	
 	const FObjectProperty* ExpressionProperty = FindFProperty<FObjectProperty>(Struct, TEXT("Expression"));
 	const FIntProperty* OutputIndexProperty = FindFProperty<FIntProperty>(Struct, TEXT("OutputIndex"));
 
@@ -609,7 +605,6 @@ void UPropertySerializer::RemapConvertOutput(const UStruct* Struct, void* Struct
 		return;
 	}
 
-	/* Each root has the one output, so the index the convert node was asked for is spent here */
 	ExpressionProperty->SetObjectPropertyValue(ExpressionValue, (*Roots)[*OutputIndexValue]);
 	*OutputIndexValue = 0;
 }
@@ -669,9 +664,6 @@ UPropertySerializer::UPropertySerializer() {
 	StructSerializers.Add(DateTimeStruct, MakeShared<FDateTimeSerializer>());
 	StructSerializers.Add(TimespanStruct, MakeShared<FTimeSpanSerializer>());
 
-	/* Put down against the base every kind of Niagara variable is built on, so the one written for
-	 * it stands for all of them. Asked for rather than checked, since a build without Niagara has
-	 * no variables to read and nothing to register. */
 	if (UScriptStruct* NiagaraVariableStruct = FindObject<UScriptStruct>(nullptr, TEXT("/Script/Niagara.NiagaraVariableBase"))) {
 		StructSerializers.Add(NiagaraVariableStruct, MakeShared<FNiagaraVariableSerializer>(this));
 	}
@@ -681,16 +673,10 @@ UPropertySerializer::UPropertySerializer() {
 	}
 #endif
 
-	/* Put down against the connectivity cube on building edit mode patterns, whose faces are bit arrays with
-	 * no reflection data to write through. Asked for rather than checked, since a build without the game
-	 * module has no cubes to read. */
 	if (UScriptStruct* ConnectivityCubeStruct = FindObject<UScriptStruct>(nullptr, TEXT("/Script/FortniteGame.ConnectivityCube"))) {
 		StructSerializers.Add(ConnectivityCubeStruct, MakeShared<FConnectivityCubeSerializer>());
 	}
 
-	/* Put down against the bit array wrapper character dynamics decision trees keep their masks in, which is a
-	 * bit array with no reflection data to write through, the same as a cube face. Asked for rather than checked,
-	 * since a build without the module has no decision trees to read. */
 	if (UScriptStruct* BitArrayWrapperStruct = FindObject<UScriptStruct>(nullptr, TEXT("/Script/CharacterDynamicsControlCore.BitArrayWrapper"))) {
 		StructSerializers.Add(BitArrayWrapperStruct, MakeShared<FBitArrayWrapperSerializer>());
 	}
@@ -741,16 +727,11 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 		FScriptMapHelper MapHelper(MapProperty, OutValue);
 		MapHelper.EmptyValues();
 
-		/* A map whose values are simple enough to write inline comes through as a json object keyed
-		 * by the map key ({"Mobile": 1}), and one whose values are not comes through as an array of
-		 * Key/Value pairs. Both are the same map, and reading only the array form leaves the other
-		 * kind empty. */
 		if (NewJsonValue->Type == EJson::Object) {
 			for (const auto& Pair : NewJsonValue->AsObject()->Values) {
 				const int32 Index = MapHelper.AddDefaultValue_Invalid_NeedsRehash();
 				uint8* PairPtr = MapHelper.GetPairPtr(Index);
 
-				/* The key is the field name, which json only ever has as a string */
 				const TSharedRef<FJsonValue> EntryKey = MakeShared<FJsonValueString>(JsonKeyToString(Pair.Key));
 
 				DeserializePropertyValue(KeyProperty, EntryKey, PairPtr);
@@ -771,7 +752,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			const int32 Index = MapHelper.AddDefaultValue_Invalid_NeedsRehash();
 			uint8* PairPtr = MapHelper.GetPairPtr(Index);
 
-			/* Copy over imported key and value from temporary storage */
 			DeserializePropertyValue(KeyProperty, EntryKey.ToSharedRef(), PairPtr);
 			DeserializePropertyValue(ValueProperty, EntryValue.ToSharedRef(), PairPtr + MapHelper.MapLayout.ValueOffset, OptionalOuter);
 		}
@@ -792,7 +772,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			const int32 NewElementIndex = SetHelper.AddDefaultValue_Invalid_NeedsRehash();
 			uint8* NewElementPtr = SetHelper.GetElementPtr(NewElementIndex);
 
-			/* Copy over imported key from temporary storage */
 			ElementProperty->CopyCompleteValue_InContainer(NewElementPtr, TempElementStorage);
 		}
 		SetHelper.Rehash();
@@ -803,9 +782,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 		FProperty* ElementProperty = ArrayProperty->Inner;
 		FScriptArrayHelper ArrayHelper(ArrayProperty, OutValue);
 
-		/* Raw bytes come across written out as base64, which is the only way an array ever arrives
-		 * as a string. Read as a list of numbers it comes out empty and the property is left
-		 * holding nothing, which is a value silently gone rather than a value read wrongly. */
 		{
 			TArray<uint8> Bytes;
 			if (NewJsonValue->Type == EJson::String && ElementProperty->IsA<FByteProperty>()
@@ -818,17 +794,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			} else {
 				const TArray<TSharedPtr<FJsonValue>>& SetArray = NewJsonValue->AsArray();
 
-				/* Read each element beside the array rather than into it.
-				 *
-				 * An element naming an object has that object built while it is being read, and
-				 * building one comes back through here for whatever it is made of. Where that leads
-				 * round to the same array again, which it does for an asset that keeps a copy of
-				 * itself, the array is emptied and filled from the start while this is partway
-				 * through writing into it, and the place being written to is no longer there.
-				 *
-				 * So nothing of the array's is held across a read. The elements are made here, filled
-				 * here, and the array is only touched once they are all finished, which also makes
-				 * this the one that has the last word on what it holds. */
 				uint8* TempElementStorage = SetArray.Num() > 0
 					? static_cast<uint8*>(FMemory::Malloc(static_cast<SIZE_T>(GetElementSize(ElementProperty)) * SetArray.Num(),
 						ElementProperty->GetMinAlignment()))
@@ -861,32 +826,25 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 		FString PathString;
 		FString SubPath;
 
-		/* What the reference calls itself, which the property cannot be asked for */
 		FString Kind;
 
-		/* Written as AssetPathName by UEParse, as a plain string by older builds and wherever it is a
-		 * map's key, or named the way a hard reference is */
 		if (!ReadSoftReferenceValue(NewJsonValue, PathString, SubPath, Kind)) return;
 
-		/* Asked for as the thing it is, rather than as whatever the property will hold */
 		if (Kind.IsEmpty()) Kind = SoftObjectProperty->PropertyClass->GetName();
 
-		/* Pointed where the asset is here: the game's path names where the game kept it */
 		*static_cast<FSoftObjectPtr*>(OutValue) = PlaceSoftReference(PathString, SubPath, Kind);
 	}
 	else if (const FProperty* ObjectProperty = PointsAtObject(Property)) {
-		/* Need to serialize full UObject for object property */
+		
 		TObjectPtr<UObject> Object = nullptr;
 
 		if (NewJsonValue->IsNull()) {
 			SetObjectPropertyValueChecked(ObjectProperty, OutValue, nullptr);
 		}
 
-		/* Named the short way, as the one string rather than as a reference spelled out. */
 		if (NewJsonValue->Type == EJson::String) {
 			FString Named = NewJsonValue->AsString();
 
-			/* What the reference calls itself, which the property cannot be asked for */
 			FString Kind;
 
 			if (Named.Split(TEXT("'"), &Kind, &Named)) {
@@ -895,12 +853,10 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 
 			if (Named.IsEmpty() || Named == TEXT("None")) return;
 
-			/* Where it is here, put through the redirects by its package the way the asset was */
 			const FString Where = FRRedirects::RedirectReference(Named);
 
 			TObjectPtr<UObject> Points = LoadObjectByPath<UObject>(Where);
 
-			/* Something this package holds, which the loader cannot read yet and the Cloud answers with the same file */
 			if (Points == nullptr && ExportsContainer != nullptr && Named.Contains(TEXT(":"))) {
 				FString Leaf;
 
@@ -908,7 +864,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 					Leaf = Named;
 				}
 
-				/* Only the last segment names the export, whatever it is kept under */
 				{
 					FString Deeper;
 					if (Leaf.Split(TEXT("."), nullptr, &Deeper, ESearchCase::CaseSensitive, ESearchDir::FromEnd)) {
@@ -928,12 +883,10 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 				}
 			}
 
-			/* Only the game has it, and nothing under Script is ever fetched */
 			if (Points == nullptr && !Named.StartsWith(TEXT("/Script/"))) {
 				FString PackagePath;
 				FString AssetName;
 
-				/* Handed back where it landed, which for engine content is not where the path says */
 				if (Named.Split(TEXT("."), &PackagePath, &AssetName)) {
 					Points = IImporter::DownloadWrapper(Points, Kind.IsEmpty() ? GetNameSafe(PointedClass(ObjectProperty)) : Kind, AssetName, PackagePath);
 				}
@@ -956,22 +909,12 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 		if (NewJsonValue->Type == EJson::Object) {
 			auto JsonValueAsObject = NewJsonValue->AsObject();
 
-			/* What is being filled in, which importing a blueprint recompiles and throws away underneath this */
 			UObject* const Into = OptionalOuter != nullptr
 				? OptionalOuter
 				: (ObjectSerializer != nullptr ? ObjectSerializer->Parent : nullptr);
 
 			const TWeakObjectPtr<UObject> Filling(Into);
 
-			/* Something of this package's own, asked for by the whole way down to it.
-			 *
-			 * A reference into the package being read names an export of it, and that export
-			 * already has its object. Left to the loader it is asked for as Package.Leaf, which
-			 * is not where a subobject lives: it answers only where nothing else in the package
-			 * shares the name, and plenty does. An emitter holding a copy of what it was made
-			 * from has a script source under each and a graph under both, and an assignment
-			 * node's own script has a third of each again. So everything nested that deeply came
-			 * back empty, and the properties they were for were left holding nothing. */
 			FString Reference;
 
 			FString ReferencePath;
@@ -979,13 +922,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 				&& JsonValueAsObject->TryGetStringField(TEXT("ObjectPath"), ReferencePath)) {
 				FUObjectExport* Held = ExportsContainer->FindByFullObjectName(Reference, ReferencePath);
 
-				/* Built now where it has not been yet.
-				 *
-				 * The exports are gone through in the order the package lists them, and a
-				 * reference can name one that has not been reached. Left for later it falls to
-				 * being looked for by name, and a name is not one thing: the first export called
-				 * NiagaraGraph_0 answers for all of them, so a source ends up naming a graph
-				 * belonging to another. The export is here and says what it is, so it is made. */
 				if (Held->IsJsonValid() && Held->Object == nullptr && ObjectSerializer != nullptr) {
 					ObjectSerializer->SpawnExport(Held);
 				}
@@ -1003,7 +939,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 
 			if (!Object) Importer->LoadExport(&JsonValueAsObject, Object);
 
-			/* Taken apart while that ran, so the rest of this is written nowhere */
 			if (Into != nullptr && !Filling.IsValid()) {
 				UE_LOG(LogReflectionPropertySerializer, Warning, TEXT("\"%s\" was being read into something an import took apart, and was left"),
 					*GetPropertyName(Property).ToString());
@@ -1011,7 +946,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 				return;
 			}
 
-			/* Whatever it holds may point at something taken apart since, which answers a null check and then crashes */
 			UObject* CurrentObject = PointedObject(ObjectProperty, OutValue);
 
 			if (CurrentObject != nullptr && (!CurrentObject->IsValidLowLevelFast() || !IsValid(CurrentObject))) {
@@ -1040,16 +974,13 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 				}
 			}
 
-
 			if (Object != nullptr) {
 				const bool bIsActorComponent = Object.Get()->IsA(UActorComponent::StaticClass());
 
-				/* Pointed at, whatever it is. */
 				if (!bIsActorComponent || GetPropertyName(ObjectProperty) == "AttachParent" || GetPropertyName(ObjectProperty) == "ComponentTemplate") {
 					SetObjectPropertyValueChecked(ObjectProperty, OutValue, Object);
 				}
 
-				/* And filled in, but not while the first is still running: two components naming each other never stop */
 				if (bIsActorComponent && GetPropertyName(ObjectProperty) != "AttachParent" && !GBeingFilled.Contains(Object)) {
 					const FFillScope BeingFilled(Object);
 
@@ -1071,16 +1002,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 				}
 			}
 
-			/* Everything below looks for the object by name, and a name is not one thing.
-			 *
-			 * A package holds one NiagaraGraph_0 under every script source it has, and one
-			 * NiagaraScriptSource_0 under every emitter and every assignment node's own script. Asked
-			 * for by the last part of the name, or by that and its outer's last part, the first of them
-			 * answers for all of them.
-			 *
-			 * That is a last resort for a reference nothing else could place, and it was running on
-			 * every reference: one placed correctly by the whole way down to it was then looked up
-			 * again by name and quietly replaced with a namesake. */
 			if (Object != nullptr) return;
 
 			FString ObjectName = JsonValueAsObject->GetStringField(TEXT("ObjectName"));
@@ -1168,7 +1089,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 				}
 			}
 
-			/* Named something and came back with nothing. */
 			if (PointedObject(ObjectProperty, OutValue) == nullptr) {
 				FString Named;
 
@@ -1178,7 +1098,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 					*GetPropertyName(Property).ToString(), Named.IsEmpty() ? TEXT("something it does not name") : *Named);
 			}
 
-			/* Too extreme it seems */
 #if 0
 			FUObjectExport NewExport(JsonValueAsObject);
 
@@ -1196,10 +1115,7 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 		}
 	}
 	else if (const FStructProperty* StructProperty = CastField<const FStructProperty>(Property)) {
-		/* A guid is written out as the one string its whole value fits in rather than as the four
-		 * ints behind it, so the struct walk below would read it as an object and leave it zeroed.
-		 * FGuid::Parse takes every format the engine prints, including the hyphenated quads that
-		 * asset guids come through as. */
+		
 		if (StructProperty->Struct == TBaseStructure<FGuid>::Get() && NewJsonValue->Type == EJson::String) {
 			FGuid::Parse(NewJsonValue->AsString(), *static_cast<FGuid*>(OutValue));
 
@@ -1213,7 +1129,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			return;
 		}
 
-		/* FGameplayTagContainer (handled from UEParse data) */
 		if (StructProperty->Struct == FGameplayTagContainer::StaticStruct()) {
 			FGameplayTagContainer* GameplayTagContainerStr = static_cast<FGameplayTagContainer*>(OutValue);
 
@@ -1235,16 +1150,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 
 			FMovieSceneFrameRange Range;
 
-			/* One end of it, of which there are three kinds and not two.
-			 *
-			 * Open is the third, and it is how a section that covers everything says so: a widget
-			 * animation's sections are written open at both ends. Read as neither of the other two
-			 * the bound was left as it was made, which is exclusive at nothing, and a range from
-			 * nothing to nothing is empty. An empty section is one the editor draws nowhere, so a
-			 * track came up blank over a full set of keys sitting in it.
-			 *
-			 * Said as a number where the export writes the byte and as a name where it writes the
-			 * enum, since both spellings turn up in the same asset. */
 			const auto ReadBound = [](const TSharedPtr<FJsonObject>& Bound) {
 				int32 Kind = 0;
 
@@ -1296,9 +1201,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			return;
 		}
 
-		/* A soft path held as a struct rather than through a soft pointer, and everything built on
-		 * one: a soft class path is the same path, and has no fields of its own for the struct walk
-		 * below to read the export's AssetPathName into */
 		if (StructProperty->Struct->IsChildOf(TBaseStructure<FSoftObjectPath>::Get())) {
 			FString PathString;
 			FString SubPath;
@@ -1306,26 +1208,24 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 
 			if (!ReadSoftReferenceValue(NewJsonValue, PathString, SubPath, Kind)) return;
 
-			/* A path says nothing of what it names, so it is fetched as a class where it is held as one */
 			if (Kind.IsEmpty()) {
 				Kind = StructProperty->Struct->IsChildOf(TBaseStructure<FSoftClassPath>::Get()) ? TEXT("Class") : TEXT("DataAsset");
 			}
 
-			// A struct property stores the path directly. Only a soft object property has a weak pointer.
 			*static_cast<FSoftObjectPath*>(OutValue) = PlaceSoftReference(PathString, SubPath, Kind);
 
 			return;
 		}
 
 #if UE5_1_BEYOND
-		/* The package and asset a path comes down to, which UEParse writes as the one string */
+		
 		if (StructProperty->Struct == TBaseStructure<FTopLevelAssetPath>::Get()) {
 			FString PathString;
 			FString SubPath;
 			FString Kind;
 
 			if (!ReadSoftReferenceValue(NewJsonValue, PathString, SubPath, Kind)) {
-				/* Or as its two names, which is how the struct itself keeps them */
+				
 				const TSharedPtr<FJsonObject>* Fields = nullptr;
 				FString Package;
 				FString Name;
@@ -1338,8 +1238,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 				PathString = Package.IsEmpty() || Package == TEXT("None") ? FString() : Package + TEXT(".") + Name;
 			}
 
-			/* Only put where it lands, not fetched: one of these names a class or a kind of asset as
-			 * often as an asset, and says nothing of which */
 			const FString Here = FRRedirects::RedirectReference(PathString);
 
 			FTopLevelAssetPath& Path = *static_cast<FTopLevelAssetPath*>(OutValue);
@@ -1357,11 +1255,10 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			NewJsonValue = MakeShared<FJsonValueObject>(Wrapped);
 		}
 
-		/* JSON for FGuids are FStrings */
 		FString OutString;
 
 		if (JsonValue->Type == EJson::String && JsonValue->TryGetString(OutString)) {
-			FGuid GUID = StringToGuid(OutString); /* Create GUID from String */
+			FGuid GUID = StringToGuid(OutString); 
 
 			TSharedRef<FJsonObject> SharedObject = MakeShareable(new FJsonObject());
 			SharedObject->SetNumberField(TEXT("A"), GUID.A); SharedObject->SetNumberField(TEXT("B"), GUID.B);
@@ -1376,8 +1273,7 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			TSharedPtr<FJsonObject> JsonObject = NewJsonValue->AsObject();
 
 			if (JsonObject->HasField(TEXT("LocalFontFaceAsset"))) {
-				/* The font face a cooked font data serializes as LocalFontFaceAsset, placed here as the
-				 * FontFaceAsset, so the unplaced-field report leaves it out */
+				
 				FImportIssues::MarkFieldHandled(TEXT("FontData"), TEXT("LocalFontFaceAsset"));
 				TSharedPtr<FJsonObject> LocalFontFaceExport = JsonObject->GetObjectField(TEXT("LocalFontFaceAsset"));
 
@@ -1396,19 +1292,12 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			}
 		}
 
-		/* To serialize struct, we need its type and value pointer, because struct value doesn't contain type information */
 		DeserializeStruct(StructProperty->Struct, NewJsonValue->AsObject().ToSharedRef(), OutValue, OptionalOuter);
 
-		/* An input that named one of a convert node's outputs has to follow that output onto the
-		 * root the material graph built for it. Every connection in the graph passes through here,
-		 * which is what catches the material's own BaseColor/Emissive inputs as well as the ones
-		 * sitting on expressions. */
 		if (ConvertOutputRoots.Num() > 0) {
 			RemapConvertOutput(StructProperty->Struct, OutValue);
 		}
 
-		/* A material attribute is recorded by its position in a list this engine may not lay out
-		 * the same way, so the index is put back onto the attribute it was written against */
 		if (Property->GetCPPType(nullptr, CPPF_None) == TEXT("FExpressionInput")) {
 			RemapBreakMaterialAttributesOutput(static_cast<FExpressionInput*>(OutValue));
 		}
@@ -1423,7 +1312,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 
 				const bool bPackageNamedOne = Named.IsValid() && !Named->IsNull();
 
-				/* Cleared first where the package named none */
 				if (!bPackageNamedOne) {
 					SetDistribution(RawDistribution, nullptr, IsFloat);
 				}
@@ -1445,7 +1333,7 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			const FString Written = NewJsonValue->AsString();
 			Value = Enum->GetValueByNameString(Written);
 			if (Value == INDEX_NONE) {
-				// Mirror can write an unnamed enum byte as an enum-qualified number.
+				
 				FString Number = Written;
 				FString EnumName;
 				if (!Written.Split(TEXT("::"), &EnumName, &Number) || EnumName == Enum->GetName()) {
@@ -1461,7 +1349,7 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 		}
 
 		if (Enum != nullptr && (Value == INDEX_NONE || !Enum->IsValidEnumValue(Value))) {
-			// Niagara rebuilds advanced pin visibility from the pin flags when this byte is unusable.
+			
 			if (Enum->GetFName() != FName(TEXT("ENodeAdvancedPins"))) {
 				UE_LOG(LogReflectionPropertySerializer, Warning, TEXT("Unsupported %s value '%s' for %s; kept the current value"),
 					*Enum->GetName(), *NewJsonValue->AsString(), *GetPropertyName(ByteProperty).ToString());
@@ -1490,13 +1378,10 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 		*static_cast<FString*>(OutValue) = StringValue;
 	}
 	else if (const FEnumProperty* EnumProperty = CastField<const FEnumProperty>(Property)) {
-		/* Tagged properties name the value they hold, and anything an exporter reads by hand has
-		 * only the number it was stored as to give. Read as a name, a number matches nothing and
-		 * the property keeps whatever it was constructed with. */
+		
 		if (NewJsonValue->Type == EJson::Number) {
 			const int64 NumberValue = static_cast<int64>(NewJsonValue->AsNumber());
 
-			/* And the same for one written as its own type rather than as a byte */
 			if (EnumProperty->GetEnum() != nullptr && !EnumProperty->GetEnum()->IsValidEnumValue(NumberValue)) {
 				UE_LOG(LogReflectionPropertySerializer, Warning, TEXT("\"%s\" is a %s, which has no %lld, so it was left as it was built"), *GetPropertyName(EnumProperty).ToString(), *EnumProperty->GetEnum()->GetName(), NumberValue);
 
@@ -1514,7 +1399,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			EnumAsString.Split("::", nullptr, &EnumAsString);
 		}
 		
-		/* Prefer readable enum names in result json to raw numbers */
 		int64 EnumerationValue = EnumProperty->GetEnum()->GetValueByNameString(EnumAsString);
 
 		if (EnumerationValue != INDEX_NONE) {
@@ -1522,7 +1406,7 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 		}
 	}
 	else if (Property->IsA<FNameProperty>()) {
-		/* Name is perfectly representable as string */
+		
 		const FString NameString = NewJsonValue->AsString();
 		*static_cast<FName*>(OutValue) = *NameString;
 	}
@@ -1536,13 +1420,11 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			}
 		}
 	}
-	/* FFieldPath, and the property type that holds one, came in with FField in 4.25. A property
-	 * reference is still a plain UObject reference before that, handled by the object branch. */
+	
 #if !UE4_24_BELOW
 	else if (CastField<const FFieldPathProperty>(Property)) {
 		FFieldPath FieldPath;
 
-		/* A field is pointed at rather than named, which takes what holds it and its own name */
 		if (NewJsonValue->Type == EJson::String) {
 			FieldPath.Generate(*NewJsonValue->AsString());
 		} else if (NewJsonValue->Type == EJson::Object) {
@@ -1566,7 +1448,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 				Named = Name;
 			}
 
-			/* The package it is in, which is what the path says where it says anything past it */
 			FString Package = Where;
 
 			{
@@ -1581,7 +1462,6 @@ void UPropertySerializer::DeserializePropertyValue(FProperty* Property, const TS
 			if (!Holder.IsEmpty() && !Package.IsEmpty()) {
 				Holds = FindObject<UStruct>(nullptr, *(Package + TEXT(".") + Holder));
 
-				/* And where this build has not got it, asked for the way anything else is */
 				if (Holds == nullptr) {
 					if (Importer == nullptr) {
 						Importer = new IImporter();
@@ -1631,12 +1511,11 @@ void UPropertySerializer::AddStructSerializer(UScriptStruct* Struct, const TShar
 }
 
 bool UPropertySerializer::ShouldDeserializeProperty(FProperty* Property) const {
-	/* Skip deprecated properties */
+	
 	if (Property->HasAnyPropertyFlags(CPF_Deprecated)) {
 		return false;
 	}
 	
-	/* Skip blacklisted properties */
 	if (this != nullptr && this && BlacklistedProperties.IsValidIndex(0) && BlacklistedProperties.Contains(Property)) {
 		return false;
 	}
@@ -1652,9 +1531,6 @@ void UPropertySerializer::DeserializeStruct(UScriptStruct* Struct, const TShared
 FStructSerializer* UPropertySerializer::GetStructSerializer(const UScriptStruct* Struct) const {
 	check(Struct);
 
-	/* One put down for a struct stands for everything built on it, so a serializer written for a
-	 * Niagara variable serves the four kinds of variable that derive from it without each having
-	 * to be named. The struct itself is asked first, so anything with one of its own still wins. */
 	for (const UStruct* Walk = Struct; Walk != nullptr; Walk = Walk->GetSuperStruct()) {
 		const UScriptStruct* AsScriptStruct = Cast<UScriptStruct>(Walk);
 
