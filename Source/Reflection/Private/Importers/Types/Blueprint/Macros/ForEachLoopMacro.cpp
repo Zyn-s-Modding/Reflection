@@ -93,15 +93,35 @@ struct FForEachLoopMacro final : FMacroPattern {
 
 		if (!Carry()) return false;
 
-		const FUObjectJsonValueExport Reading = Statements[Look].Has(TEXT("ContextExpression")) ? Statements[Look].GetObject(TEXT("ContextExpression")) : Statements[Look];
+		FUObjectJsonValueExport GetCall;
+		bool bLetWrapped = false;
 
-		if (CallsTo(Reading) == TEXT("Array_Get")) {
-			const TArray<FUObjectJsonValueExport> Got = Reading.Has(TEXT("Parameters")) ? Reading.GetArray(TEXT("Parameters")) : TArray<FUObjectJsonValueExport>();
+		{
+			const FUObjectJsonValueExport& Stmt = Statements[Look];
+			const FUObjectJsonValueExport Reading = Stmt.Has(TEXT("ContextExpression")) ? Stmt.GetObject(TEXT("ContextExpression")) : Stmt;
+
+			if (CallsTo(Reading) == TEXT("Array_Get")) {
+				GetCall = Reading;
+			} else if (IsLet(TokenOf(Stmt)) && Stmt.Has(TEXT("Expression"))) {
+				const FUObjectJsonValueExport Expr = Stmt.GetObject(TEXT("Expression"));
+				const FUObjectJsonValueExport Inner = Expr.Has(TEXT("ContextExpression")) ? Expr.GetObject(TEXT("ContextExpression")) : Expr;
+
+				if (CallsTo(Inner) == TEXT("Array_Get")) {
+					GetCall = Inner;
+					bLetWrapped = true;
+				}
+			}
+		}
+
+		if (GetCall.JsonObject.IsValid()) {
+			const TArray<FUObjectJsonValueExport> Got = GetCall.Has(TEXT("Parameters")) ? GetCall.GetArray(TEXT("Parameters")) : TArray<FUObjectJsonValueExport>();
 
 			auto SameArray = [&]() { const FString A = ReadFrom(Got[0]); return !A.IsEmpty() && A == ReadFrom(Measured[0]); };
 
-			if (Got.Num() >= 3 && (Same(Got[0], Measured[0]) || SameArray()) && ReadFrom(Got[1]) == Index) {
-				const FString Element = ReadFrom(Got[2]);
+			const int32 MinParams = bLetWrapped ? 2 : 3;
+
+			if (Got.Num() >= MinParams && (Same(Got[0], Measured[0]) || SameArray()) && ReadFrom(Got[1]) == Index) {
+				const FString Element = bLetWrapped ? WrittenTo(Statements[Look]) : ReadFrom(Got[2]);
 
 				if (!Element.IsEmpty()) {
 					Out.Handouts.Add(Element, TEXT("Array Element"));
