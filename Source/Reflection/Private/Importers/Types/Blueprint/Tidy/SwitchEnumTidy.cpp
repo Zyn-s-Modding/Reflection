@@ -179,7 +179,7 @@ struct FSwitchEnumTidy final : FGraphTidy {
 
 			/* One question is a branch somebody drew. Two in a row asking the same value against
 			 * two entries of the one enum is a switch. */
-			if (Ladder.Num() < 2 || Enum == nullptr || Asked == nullptr) continue;
+			if ((Ladder.Num() < 2 && !(Ladder.Num() == 1 && SwitchComparisons().Contains(Ladder[0].Compares))) || Enum == nullptr || Asked == nullptr) continue;
 
 			/* Where the last question falls through to, which is the switch's default.
 			 *

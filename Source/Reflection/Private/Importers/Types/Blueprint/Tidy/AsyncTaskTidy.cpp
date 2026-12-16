@@ -20,6 +20,7 @@
 #include "K2Node_CreateDelegate.h"
 #include "K2Node_CustomEvent.h"
 #include "K2Node_IfThenElse.h"
+#include "Kismet/BlueprintAsyncActionBase.h"
 
 DECLARE_LOG_CATEGORY_CLASS(LogReflectionTidyAsyncTask, All, All);
 
@@ -257,7 +258,7 @@ struct FAsyncTaskTidy final : FGraphTidy {
 
 			UFunction* Called = Makes->GetTargetFunction();
 
-			if (Called == nullptr || !Called->HasMetaData(FBlueprintMetadata::MD_BlueprintInternalUseOnly)) continue;
+			if (Called == nullptr) continue;
 
 			UEdGraphPin* Made = Makes->GetReturnValuePin();
 
@@ -266,6 +267,9 @@ struct FAsyncTaskTidy final : FGraphTidy {
 			UClass* Task = Cast<UClass>(Made->PinType.PinSubCategoryObject.Get());
 
 			if (Task == nullptr) continue;
+
+			if (!Called->HasMetaData(FBlueprintMetadata::MD_BlueprintInternalUseOnly)
+			 && !(Called->HasAnyFunctionFlags(FUNC_Static) && Task->IsChildOf(UBlueprintAsyncActionBase::StaticClass()))) continue;
 
 			/* From here on this is a task being started, whatever else it turns out to be.
 			 *

@@ -81,7 +81,7 @@ struct FForEachLoopWithBreakMacro final : FMacroPattern {
 				const FString Cleared = Statement.Has(TEXT("AssigningProperty")) ? ReadFrom(Statement.GetObject(TEXT("AssigningProperty"))) : FString();
 				const bool bEmpty = !Statement.Has(TEXT("Elements")) || Statement.GetArray(TEXT("Elements")).Num() == 0;
 
-				if (bEmpty && Cleared.StartsWith(TEXT("CallFunc_"))) Written.Add(Cleared);
+				if ((bEmpty && Cleared.StartsWith(TEXT("CallFunc_"))) || Cleared.StartsWith(TEXT("K2Node_MakeArray_"))) Written.Add(Cleared);
 
 				return Written;
 			}

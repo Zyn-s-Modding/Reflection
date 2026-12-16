@@ -65,36 +65,58 @@ struct FForLoopWithBreakMacro final : FMacroPattern {
 
 		/* Where the run comes back to every time round, which is the flag being read rather than
 		 * the counter being compared */
-		if (!Carry() || !IsLet(TokenOf(Statements[Look]))) return false;
+		if (!Carry()) return false;
+
+		const int32 Measure = Where;
+
+		TArray<int32> Prelude;
+
+		while (IsLet(TokenOf(Statements[Look])) && WrittenTo(Statements[Look]).StartsWith(TEXT("CallFunc_"))) {
+			const FString Calls = CallsTo(Statements[Look].GetObject(TEXT("Expression")));
+
+			if (Calls == TEXT("Not_PreBool") || Calls == TEXT("LessEqual_IntInt")) break;
+
+			Prelude.Add(Look);
+
+			TSet<int32> Ignored = Inside;
+
+			Ignored.Add(Where);
+
+		/* Whether there is another one, which is the counter against the last index */
+			Where = NextInRun(Statements, Where, Ignored);
+			Look = Where == INDEX_NONE ? INDEX_NONE : IndexOfAddress(Statements, Where);
+
+			if (Look == INDEX_NONE) return false;
+		}
 
 		const int32 Compare = Where;
 
-		const FUObjectJsonValueExport Asking = Statements[Look].GetObject(TEXT("Expression"));
+		FString Carrying;
+		FString Within;
+		TArray<FUObjectJsonValueExport> Operands;
 
-		if (CallsTo(Asking) != TEXT("Not_PreBool")) return false;
+		for (int32 Step = 0; Step < 2; ++Step) {
+			if (Step > 0 && !Carry()) return false;
+			if (!IsLet(TokenOf(Statements[Look]))) return false;
 
-		const TArray<FUObjectJsonValueExport> Asked = Asking.Has(TEXT("Parameters")) ? Asking.GetArray(TEXT("Parameters")) : TArray<FUObjectJsonValueExport>();
+			const FUObjectJsonValueExport Asking = Statements[Look].GetObject(TEXT("Expression"));
+			const TArray<FUObjectJsonValueExport> Given = Asking.Has(TEXT("Parameters")) ? Asking.GetArray(TEXT("Parameters")) : TArray<FUObjectJsonValueExport>();
 
-		if (Asked.Num() < 1 || ReadFrom(Asked[0]) != Broke) return false;
+			if (CallsTo(Asking) == TEXT("Not_PreBool") && Carrying.IsEmpty()) {
+				if (Given.Num() < 1 || ReadFrom(Given[0]) != Broke) return false;
 
-		const FString Carrying = WrittenTo(Statements[Look]);
+				Carrying = WrittenTo(Statements[Look]);
+			} else if (CallsTo(Asking) == TEXT("LessEqual_IntInt") && Within.IsEmpty()) {
+				if (Given.Num() < 2 || ReadFrom(Given[0]) != Counter) return false;
 
-		Inside.Add(Where);
+				Within = WrittenTo(Statements[Look]);
+				Operands = Given;
+			} else {
+				return false;
+			}
 
-		/* Whether there is another one, which is the counter against the last index */
-		if (!Carry() || !IsLet(TokenOf(Statements[Look]))) return false;
-
-		const FUObjectJsonValueExport Condition = Statements[Look].GetObject(TEXT("Expression"));
-
-		if (CallsTo(Condition) != TEXT("LessEqual_IntInt")) return false;
-
-		const TArray<FUObjectJsonValueExport> Operands = Condition.Has(TEXT("Parameters")) ? Condition.GetArray(TEXT("Parameters")) : TArray<FUObjectJsonValueExport>();
-
-		if (Operands.Num() < 2 || ReadFrom(Operands[0]) != Counter) return false;
-
-		const FString Within = WrittenTo(Statements[Look]);
-
-		Inside.Add(Where);
+			Inside.Add(Where);
+		}
 
 		/* Both of them at once, which is what the break costs. Which side is which is the macro's
 		 * own wiring and not worth insisting on. */
@@ -142,21 +164,43 @@ struct FForLoopWithBreakMacro final : FMacroPattern {
 		Out.Leads.Add(TEXT("LoopBody"), Where);
 
 		/* Raising the counter, which is where the body was pushed to */
-		const int32 Raising = Raise == INDEX_NONE ? INDEX_NONE : IndexOfAddress(Statements, Raise);
+		int32 Raising = Raise == INDEX_NONE ? INDEX_NONE : IndexOfAddress(Statements, Raise);
 
 		if (Raising == INDEX_NONE || !IsLet(TokenOf(Statements[Raising]))) return false;
+
+		int32 Rises = Raise;
+
+		{
+			const FUObjectJsonValueExport Asking = Statements[Raising].GetObject(TEXT("Expression"));
+			const TArray<FUObjectJsonValueExport> Given = Asking.Has(TEXT("Parameters")) ? Asking.GetArray(TEXT("Parameters")) : TArray<FUObjectJsonValueExport>();
+
+			if (CallsTo(Asking) == TEXT("Not_PreBool") && Given.Num() > 0 && ReadFrom(Given[0]) == Broke && Statements.IsValidIndex(Raising + 2)) {
+				const FUObjectJsonValueExport& Checks = Statements[Raising + 1];
+
+				if (TokenOf(Checks) != TEXT("EX_JumpIfNot") && TokenOf(Checks) != TEXT("EX_PopExecutionFlowIfNot")) return false;
+				if (ReadFrom(Checks.GetObject(TEXT("BooleanExpression"))) != WrittenTo(Statements[Raising])) return false;
+
+				Inside.Add(AddressOf(Statements[Raising]));
+				Inside.Add(AddressOf(Checks));
+
+				Raising += 2;
+				Rises = AddressOf(Statements[Raising]);
+			}
+		}
+
+		if (!IsLet(TokenOf(Statements[Raising]))) return false;
 		if (CallsTo(Statements[Raising].GetObject(TEXT("Expression"))) != TEXT("Add_IntInt")) return false;
 
-		Inside.Add(Raise);
+		Inside.Add(Rises);
 
-		Where = Raise;
+		Where = Rises;
 
 		if (!Carry() || WrittenTo(Statements[Look]) != Counter) return false;
 
 		Inside.Add(Where);
 
 		/* And back round to the flag, or this is some other loop entirely */
-		if (!Carry() || Where != Compare) return false;
+		if (!Carry() || (Where != Compare && Where != Measure)) return false;
 
 		/* Where the body says to stop, which is the flag being put up. Whatever run reached it is
 		 * the run somebody wired into Break, so that is where it goes. */
@@ -174,6 +218,8 @@ struct FForLoopWithBreakMacro final : FMacroPattern {
 
 		Out.Inputs.Add(TEXT("FirstIndex"), From);
 		Out.Deferred.Add(TEXT("LastIndex"), Operands[1]);
+
+		Out.Prelude = Prelude;
 
 		/* Placed where the run reaches it, which is where it began rather than where it is written */
 		Out.First = At;

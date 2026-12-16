@@ -1995,6 +1995,8 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 			? Expression.GetArray(TEXT("Values"))
 			: TArray<FUObjectJsonValueExport>();
 
+		if (Values.Num() == 0) return Value;
+
 		UK2Node_MakeArray* Node = AddNode<UK2Node_MakeArray>();
 
 		Node->NumInputs = Values.Num();
@@ -4121,6 +4123,10 @@ bool FBytecodeGraph::Place(const FUObjectJsonValueExport& Statement) {
 
 		const FString Into = Writing;
 
+		if (Into.StartsWith(TEXT("K2Node_Switch")) && Into.Contains(TEXT("_CmpSuccess")) && Expression.Pin != nullptr) {
+			SwitchComparisons().Add(Expression.Pin->GetOwningNode());
+		}
+
 		Writing = Was;
 
 		const auto CallSetter = [this, &Expression](UFunction* Setter, const FValue& Target) {
@@ -4870,6 +4876,40 @@ namespace {
 		for (const TPair<FString, TSharedPtr<FJsonValue>>& Field : Object->Values) NamesRead(Field.Value, Out);
 	}
 
+	void PickedBy(const TSharedPtr<FJsonValue>& Held, TSet<FString>& Out) {
+		if (!Held.IsValid()) return;
+
+		if (Held->Type == EJson::Array) {
+			for (const TSharedPtr<FJsonValue>& One : Held->AsArray()) PickedBy(One, Out);
+
+			return;
+		}
+
+		if (Held->Type != EJson::Object) return;
+
+		const TSharedPtr<FJsonObject> Object = Held->AsObject();
+
+		if (!Object.IsValid()) return;
+
+		FString Token;
+
+		if (Object->TryGetStringField(TEXT("Token"), Token) && Token == TEXT("EX_SwitchValue")) {
+			const TSharedPtr<FJsonObject>* Index = nullptr;
+
+			if (Object->TryGetObjectField(TEXT("IndexTerm"), Index) && Index != nullptr && (*Index).IsValid()) {
+				const FUObjectJsonValueExport Term(*Index);
+
+				if (MacroReading::TokenOf(Term) == TEXT("EX_LocalVariable")) {
+					const FString Name = MacroReading::ReadFrom(Term);
+
+					if (Name.StartsWith(TEXT("Temp_"))) Out.Add(Name);
+				}
+			}
+		}
+
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& Field : Object->Values) PickedBy(Field.Value, Out);
+	}
+
 	void ArraysChanged(const TSharedPtr<FJsonValue>& Held, TArray<FString>& Out) {
 		static const TSet<FString> Changing = {
 			TEXT("Array_Add"), TEXT("Array_AddUnique"), TEXT("Array_Append"), TEXT("Array_Insert"),
@@ -5084,6 +5124,12 @@ void FBytecodeGraph::FindConstants() {
 
 	TMap<FString, TSet<FString>> Feeds;
 
+	TSet<FString> Picks;
+
+	for (const FUObjectJsonValueExport& Statement : Statements) {
+		if (Statement.JsonObject.IsValid()) PickedBy(MakeShared<FJsonValueObject>(Statement.JsonObject), Picks);
+	}
+
 	for (const FUObjectJsonValueExport& Statement : Statements) {
 		if (!MacroReading::IsLet(MacroReading::TokenOf(Statement))) continue;
 
@@ -5127,7 +5173,7 @@ void FBytecodeGraph::FindConstants() {
 
 		bool& Holds = Plain[Name];
 
-		Holds = Holds && (bSaidOutright || bCopied);
+		Holds = Holds && (bSaidOutright || bCopied || Picks.Contains(Name));
 	}
 
 	for (const FUObjectJsonValueExport& Statement : Statements) {

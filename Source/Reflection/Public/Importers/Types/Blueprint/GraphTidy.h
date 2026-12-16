@@ -3,9 +3,11 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "UObject/WeakObjectPtrTemplates.h"
 
 class UEdGraph;
 class UEdGraphPin;
+class UEdGraphNode;
 class UK2Node_VariableGet;
 
 /* A tidying, run over a graph once it has been laid out.
@@ -47,6 +49,8 @@ REFLECTION_API void GiveReadersTheirOwn(UEdGraph* Graph, UK2Node_VariableGet* Co
 
 /* Every tidying, in the order they are run */
 REFLECTION_API const TArray<TSharedRef<FGraphTidy>>& GetGraphTidies();
+
+REFLECTION_API TSet<TWeakObjectPtr<UEdGraphNode>>& SwitchComparisons();
 
 /* Takes a tidying into the list. One of these sits at the bottom of each tidying's own file. */
 REFLECTION_API void AddGraphTidy(const TSharedRef<FGraphTidy>& Tidy);

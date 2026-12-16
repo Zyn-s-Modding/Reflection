@@ -23,6 +23,12 @@ const TArray<TSharedRef<FGraphTidy>>& GetGraphTidies() {
 	return Tidies();
 }
 
+TSet<TWeakObjectPtr<UEdGraphNode>>& SwitchComparisons() {
+	static TSet<TWeakObjectPtr<UEdGraphNode>> Held;
+
+	return Held;
+}
+
 bool SetVariableGetVariation(UK2Node_VariableGet* Get, const FName Variation) {
 	if (Get == nullptr) return false;
 

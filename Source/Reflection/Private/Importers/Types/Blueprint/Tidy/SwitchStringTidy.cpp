@@ -116,7 +116,7 @@ struct FSwitchStringTidy final : FGraphTidy {
 				Already.Add(Case);
 			}
 
-			if (Ladder.Num() < 2 || Asked == nullptr) continue;
+			if ((Ladder.Num() < 2 && !(Ladder.Num() == 1 && SwitchComparisons().Contains(Ladder[0].Compares))) || Asked == nullptr) continue;
 
 			UEdGraphPin* Falls = Ladder.Last().Asks->GetThenPin();
 
