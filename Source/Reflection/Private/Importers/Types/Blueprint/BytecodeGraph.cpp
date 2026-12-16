@@ -2419,10 +2419,18 @@ FBytecodeGraph::FValue FBytecodeGraph::ReadExpression(const FUObjectJsonValueExp
 
 			UClass* On = Owner.IsEmpty() ? nullptr : const_cast<UClass*>(FindClassByType(Owner));
 
-			if (On == nullptr && !Owner.IsEmpty() && (Held.Has(TEXT("Owner")) || Held.Has(TEXT("Outer")))) {
-				BringInClass(Held.GetObject(Held.Has(TEXT("Owner")) ? TEXT("Owner") : TEXT("Outer")));
+			if (On == nullptr && !Owner.IsEmpty()) {
+				if (Held.Has(TEXT("ResolvedOwner"))) {
+					BringInClass(Held.GetObject(TEXT("ResolvedOwner")));
+				} else if (Held.Has(TEXT("Owner")) || Held.Has(TEXT("Outer"))) {
+					BringInClass(Held.GetObject(Held.Has(TEXT("Owner")) ? TEXT("Owner") : TEXT("Outer")));
+				}
 
 				On = const_cast<UClass*>(FindClassByType(Owner));
+			}
+
+			if (On == nullptr && Target.Pin != nullptr) {
+				On = Cast<UClass>(Target.Pin->PinType.PinSubCategoryObject.Get());
 			}
 
 			if (!Name.IsEmpty() && On != nullptr && (Target.Pin != nullptr || !Target.Wanted.IsEmpty())) {
@@ -3819,7 +3827,9 @@ bool FBytecodeGraph::Place(const FUObjectJsonValueExport& Statement) {
 					UClass* On = Owner.IsEmpty() ? nullptr : const_cast<UClass*>(FindClassByType(Owner));
 
 					if (On == nullptr && !Owner.IsEmpty()) {
-						if (Held.Has(TEXT("Owner"))) {
+						if (Held.Has(TEXT("ResolvedOwner"))) {
+							BringInClass(Held.GetObject(TEXT("ResolvedOwner")));
+						} else if (Held.Has(TEXT("Owner"))) {
 							BringInClass(Held.GetObject(TEXT("Owner")));
 						} else if (Held.Has(TEXT("Outer"))) {
 							BringInClass(Held.GetObject(TEXT("Outer")));
@@ -3828,9 +3838,13 @@ bool FBytecodeGraph::Place(const FUObjectJsonValueExport& Statement) {
 						On = const_cast<UClass*>(FindClassByType(Owner));
 					}
 
-					const FValue Target = On != nullptr && !Member.IsEmpty()
+					const FValue Target = !Member.IsEmpty()
 						? Read(Variable.GetObject(TEXT("ObjectExpression")))
 						: FValue();
+
+					if (On == nullptr && Target.Pin != nullptr) {
+						On = Cast<UClass>(Target.Pin->PinType.PinSubCategoryObject.Get());
+					}
 
 					if (Target.Pin != nullptr || !Target.Wanted.IsEmpty()) {
 						if (UFunction* Setter = SetterFor(On, Member)) {
