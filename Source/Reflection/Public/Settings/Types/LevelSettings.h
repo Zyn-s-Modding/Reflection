@@ -44,4 +44,8 @@ public:
 	/* The merged stand-ins drawn at distance, each naming an HLOD proxy to fetch */
 	UPROPERTY(EditAnywhere, DisplayName = "LOD Actors", Config, Category = LevelSettings)
 	bool LODActors = true;
+
+	/* The level's own blueprint, its graphs laid back out from the script it was cooked as */
+	UPROPERTY(EditAnywhere, DisplayName = "Level Blueprint", Config, Category = LevelSettings)
+	bool LevelBlueprint = true;
 };

@@ -14,7 +14,6 @@
 #include "K2Node_CustomEvent.h"
 #include "K2Node_FunctionEntry.h"
 #include "K2Node_FunctionTerminator.h"
-#include "Algo/StableSort.h"
 #include "K2Node_ComponentBoundEvent.h"
 #include "K2Node_InputAction.h"
 #include "K2Node_InputAxisEvent.h"
@@ -37,6 +36,7 @@
 #include "Engine/SCS_Node.h"
 #include "Components/SceneComponent.h"
 #include "Engine/LevelScriptActor.h"
+#include "Engine/LevelScriptBlueprint.h"
 #include "Engine/InheritableComponentHandler.h"
 #include "Importers/Types/Blueprint/BlueprintUtilities.h"
 #include "Importers/Types/Blueprint/BlueprintVariables.h"
@@ -78,6 +78,23 @@ UObject* IBlueprintImporter::CreateAsset(UObject* CreatedAsset) {
 		return nullptr;
 	}
 	
+	if (Class->IsChildOf(ALevelScriptActor::StaticClass()) && LevelScript != nullptr) {
+		if (LevelScript->ParentClass != Class) {
+			UE_LOG(LogReflection, Display, TEXT("The level script of \"%s\" is built on %s, as its export names"), *GetAssetName(), *Class->GetName());
+
+			LevelScript->ParentClass = Class;
+			FBlueprintEditorUtils::RefreshAllNodes(LevelScript);
+		}
+
+		FBlueprintEditorUtils::MarkBlueprintAsModified(LevelScript);
+
+		if (LevelScript->GeneratedClass == nullptr || LevelScript->GeneratedClass->GetSuperClass() != Class) {
+			CompileBlueprintGuarded(LevelScript, EBlueprintCompileOptions::SkipGarbageCollection);
+		}
+
+		return IImporter::CreateAsset(LevelScript->GeneratedClass);
+	}
+
 	if (Class->IsChildOf(ALevelScriptActor::StaticClass())) {
 		FImportIssues::Report(
 			EImportIssue::Data,
@@ -243,6 +260,12 @@ bool IBlueprintImporter::Import() {
 		UE_LOG(LogReflection, Error, TEXT("\"%s\" has no class to hand over, so nothing was written for it"), *GetAssetName());
 
 		return false;
+	}
+
+	if (LevelScript != nullptr) {
+		Blueprint->MarkPackageDirty();
+
+		return true;
 	}
 
 	return OnAssetCreation(Blueprint);
@@ -1016,7 +1039,7 @@ int32 IBlueprintImporter::OrderVariables() {
 
 		FString Named;
 
-		if (Property.IsValid() && Property->TryGetStringField(TEXT("Name"), Named)) Rank.FindOrAdd(FName(*Named), Rank.Num());
+		if (Property.IsValid() && Property->TryGetStringField(TEXT("Name"), Named)) { const FName Key(*Named); if (!Rank.Contains(Key)) Rank.Add(Key, Rank.Num()); }
 	}
 
 	if (Rank.Num() == 0) return 0;
@@ -1027,10 +1050,14 @@ int32 IBlueprintImporter::OrderVariables() {
 
 	const int32 Unknown = Rank.Num();
 
-	Algo::StableSortBy(Blueprint->NewVariables, [&](const FBPVariableDescription& Description) {
+	const auto RankOf = [&](const FBPVariableDescription& Description) {
 		const int32* At = Rank.Find(Description.VarName);
 
 		return At != nullptr ? *At : Unknown;
+	};
+
+	Blueprint->NewVariables.StableSort([&](const FBPVariableDescription& One, const FBPVariableDescription& Other) {
+		return RankOf(One) < RankOf(Other);
 	});
 
 	int32 Moved = 0;
@@ -1084,7 +1111,8 @@ int32 IBlueprintImporter::ConstructInputEvents() {
 		if (!Called.Split(TEXT("_"), &Before, &After, ESearchCase::CaseSensitive, ESearchDir::FromEnd) || !After.IsNumeric()) return;
 
 		const int32 Said = FCString::Atoi(*After);
-		int32& Held = Numbered.FindOrAdd(Made, Said);
+		if (!Numbered.Contains(Made)) Numbered.Add(Made, Said);
+		int32& Held = Numbered[Made];
 
 		Held = FMath::Min(Held, Said);
 	};
@@ -1266,7 +1294,9 @@ int32 IBlueprintImporter::ConstructInputEvents() {
 			Ordered.Add(Held);
 		}
 
-		Algo::StableSortBy(Ordered, [&](const UK2Node* Node) { return -Numbered.FindRef(const_cast<UK2Node*>(Node)); });
+		Ordered.StableSort([&](const UK2Node& One, const UK2Node& Other) {
+			return Numbered.FindRef(const_cast<UK2Node*>(&One)) > Numbered.FindRef(const_cast<UK2Node*>(&Other));
+		});
 
 		for (int32 At = 0; At < Slots.Num(); ++At) EventGraph->Nodes[Slots[At]] = Ordered[At];
 	}

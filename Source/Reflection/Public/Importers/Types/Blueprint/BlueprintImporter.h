@@ -18,6 +18,12 @@ protected:
 	TArray<FDecided> Decides;
 
 public:
+	/* The level blueprint to read a level's script into, rather than making an asset of its own.
+	 *
+	 * A level script is cooked as a class in the map's package, and the map keeps the blueprint it
+	 * was written in. Set by the level read, the class is laid back out into that blueprint. */
+	class ULevelScriptBlueprint* LevelScript = nullptr;
+
 	virtual UObject* CreateAsset(UObject* CreatedAsset = nullptr) override;
 	
 	virtual bool Import() override;

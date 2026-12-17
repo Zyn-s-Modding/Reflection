@@ -27,8 +27,12 @@
 #include "ThumbnailRendering/WorldThumbnailInfo.h"
 
 #include "Editor.h"
+#include "Misc/ScopeExit.h"
 #include "Engine/Brush.h"
 #include "Components/ChildActorComponent.h"
+#include "Components/SkyLightComponent.h"
+#include "Components/ReflectionCaptureComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/Level.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
@@ -48,6 +52,13 @@
 #include "HierarchicalLOD.h"
 
 #include "Importers/Constructor/Importer.h"
+#include "Importers/Types/Blueprint/BlueprintImporter.h"
+#include "Importers/Types/Blueprint/BlueprintCompile.h"
+
+#include "Engine/LevelScriptActor.h"
+#include "Engine/LevelScriptBlueprint.h"
+#include "Kismet2/BlueprintEditorUtils.h"
+#include "UObject/StrongObjectPtr.h"
 
 static const FName GActorOuter = TEXT("PersistentLevel");
 
@@ -233,8 +244,21 @@ UWorld* FLevelRead::LevelFor(UPackage* Package) const {
 			}
 		}
 
+		/* A sky light or reflection capture waits in the engine's capture queue until it is collected, and
+		 * the editor's tick asks its actor for its level while it waits. Moved out of the level, that
+		 * actor has none, so these are renamed where they stand rather than into the transient package. */
+		TSet<AActor*> Queued;
+
 		for (AActor* Actor : Held) {
-			
+			if (Actor == nullptr) continue;
+
+			if (Actor->FindComponentByClass<USkyLightComponent>() != nullptr || Actor->FindComponentByClass<UReflectionCaptureComponent>() != nullptr) {
+				Queued.Add(Actor);
+			}
+		}
+
+		for (AActor* Actor : Held) {
+
 			if (Actor == nullptr || Actor->IsPendingKill() || Actor == Standing->GetWorldSettings() || Actor == Standing->GetDefaultBrush()) continue;
 
 			if (Standing->EditorDestroyActor(Actor, true)) Removed++;
@@ -243,7 +267,9 @@ UWorld* FLevelRead::LevelFor(UPackage* Package) const {
 		for (AActor* Actor : Held) {
 			if (Actor == nullptr || !Actor->IsPendingKill()) continue;
 
-			Actor->Rename(*MakeUniqueObjectName(GetTransientPackage(), Actor->GetClass()).ToString(), GetTransientPackage(),
+			UObject* Into = Queued.Contains(Actor) ? Actor->GetOuter() : GetTransientPackage();
+
+			Actor->Rename(*MakeUniqueObjectName(Into, Actor->GetClass()).ToString(), Queued.Contains(Actor) ? nullptr : Into,
 				REN_DontCreateRedirectors | REN_NonTransactional | REN_ForceNoResetLoaders | REN_DoNotDirty);
 		}
 
@@ -401,6 +427,50 @@ int32 FLevelRead::RemoveOrphanedChildren(UWorld* World) const {
 	return Removed;
 }
 
+int32 FLevelRead::GiveLightingIds(UWorld* World) const {
+	if (World == nullptr || World->PersistentLevel == nullptr) return 0;
+
+	TSet<FGuid> Taken;
+	int32 Given = 0;
+
+	const auto Give = [&Taken, &Given](FGuid& Id) {
+		if (Id.IsValid() && !Taken.Contains(Id)) {
+			Taken.Add(Id);
+
+			return false;
+		}
+
+		Id = FGuid::NewGuid();
+		Taken.Add(Id);
+		Given++;
+
+		return true;
+	};
+
+	for (AActor* Actor : World->PersistentLevel->Actors) {
+		if (Actor == nullptr || Actor->IsPendingKill()) continue;
+
+		TInlineComponentArray<UActorComponent*> Components;
+		Actor->GetComponents(Components);
+
+		for (UActorComponent* Component : Components) {
+			bool bChanged = false;
+
+			if (UStaticMeshComponent* Mesh = Cast<UStaticMeshComponent>(Component)) {
+				for (FStaticMeshComponentLODInfo& Info : Mesh->LODData) {
+					bChanged |= Give(Info.MapBuildDataId);
+				}
+			} else if (UReflectionCaptureComponent* Capture = Cast<UReflectionCaptureComponent>(Component)) {
+				bChanged |= Give(Capture->MapBuildDataId);
+			}
+
+			if (bChanged) Component->MarkRenderStateDirty();
+		}
+	}
+
+	return Given;
+}
+
 void FLevelRead::ReadWorldSettings(UWorld* World, FUObjectExport* Export) const {
 	AWorldSettings* Settings = World != nullptr ? World->GetWorldSettings() : nullptr;
 
@@ -439,6 +509,23 @@ void FLevelRead::SubLevelsNamed(const TArray<TSharedPtr<FJsonValue>>& Exports, F
 
 		if (!Export->TryGetObjectField(TEXT("Properties"), Properties) || !Properties->IsValid()) continue;
 
+		/* A streaming level says which level it streams, and that is the sub level. The world only
+		 * holds references to these, and those are paths into the world's own package. */
+		{
+			FString Type;
+
+			if (Export->TryGetStringField(TEXT("Type"), Type) && Type.Contains(TEXT("LevelStreaming"))) {
+				const TSharedPtr<FJsonObject>* Streams = nullptr;
+				FString Asset;
+
+				if ((*Properties)->TryGetObjectField(TEXT("WorldAsset"), Streams) && Streams->IsValid() && (*Streams)->TryGetStringField(TEXT("AssetPathName"), Asset)) {
+					Named(Asset);
+				} else if ((*Properties)->TryGetStringField(TEXT("PackageNameToLoad"), Asset)) {
+					Named(Asset);
+				}
+			}
+		}
+
 		const TArray<TSharedPtr<FJsonValue>>* Worlds;
 
 		if (!(*Properties)->TryGetArrayField(TEXT("AdditionalWorlds"), Worlds)) continue;
@@ -459,11 +546,7 @@ void FLevelRead::SubLevelsNamed(const TArray<TSharedPtr<FJsonValue>>& Exports, F
 	}
 
 	for (const FUObjectJsonValueExport& Each : World->GetArray(TEXT("StreamingLevels"))) {
-		FString Package = Each.GetString(TEXT("PackageName"));
-
-		if (Package.IsEmpty()) Package = Each.GetString(TEXT("ObjectPath"));
-
-		Named(Package);
+		Named(Each.GetString(TEXT("PackageName")));
 	}
 }
 
@@ -653,9 +736,158 @@ void FLevelRead::ReadHLODs(UWorld* World, const TArray<ALODActor*>& Actors, FRLe
 		Result.HLODsTied, Result.HLODsUntied, Proxies.Num());
 }
 
+namespace {
+
+	/* Empties a level blueprint read before, so reading the level again lays its script out once */
+	void ClearLevelScript(ULevelScriptBlueprint* Blueprint) {
+		TArray<UEdGraph*> Graphs;
+
+		Graphs.Append(Blueprint->FunctionGraphs);
+		Graphs.Append(Blueprint->MacroGraphs);
+		Graphs.Append(Blueprint->DelegateSignatureGraphs);
+
+		Graphs.Remove(nullptr);
+
+		if (Graphs.Num() > 0) {
+			FBlueprintEditorUtils::RemoveGraphs(Blueprint, Graphs);
+		}
+
+		for (UEdGraph* Page : Blueprint->UbergraphPages) {
+			if (Page == nullptr) continue;
+
+			const TArray<UEdGraphNode*> Nodes = Page->Nodes;
+
+			for (UEdGraphNode* Node : Nodes) {
+				if (Node != nullptr) FBlueprintEditorUtils::RemoveNode(Blueprint, Node, true);
+			}
+		}
+
+		Blueprint->NewVariables.Empty();
+		Blueprint->Timelines.Empty();
+	}
+}
+
+bool FLevelRead::ReadLevelBlueprint(UWorld* World, FUObjectExportContainer& Container, FUObjectExport* ScriptActor, const FString& Name) {
+	ULevel* Level = World != nullptr ? World->PersistentLevel : nullptr;
+
+	if (Level == nullptr) return false;
+
+	TArray<FString> Wanted = { Name + TEXT("_C") };
+
+	if (ScriptActor != nullptr && ScriptActor->IsJsonValid()) {
+		FString Said = NamedClass(ScriptActor);
+		FString Leaf;
+
+		if (Said.Split(TEXT("."), nullptr, &Leaf, ESearchCase::CaseSensitive, ESearchDir::FromEnd)) Said = Leaf;
+
+		if (!Said.IsEmpty()) Wanted.AddUnique(Said);
+	}
+
+	FUObjectExport* Script = nullptr;
+
+	for (FUObjectExport* Export : Container.Exports) {
+		if (!Export->IsJsonValid() || !Export->GetType().ToString().Contains(TEXT("BlueprintGeneratedClass"))) continue;
+
+		if (Wanted.Contains(Export->GetName().ToString())) {
+			Script = Export;
+
+			break;
+		}
+	}
+
+	if (Script == nullptr) {
+		UE_LOG(LogReflection, Display, TEXT("\"%s\" was cooked with no level script, so its level blueprint is left as it is"), *Name);
+
+		return false;
+	}
+
+	const UClass* Parent = Script->GetClass();
+
+	if (Parent == nullptr || !Parent->IsChildOf(ALevelScriptActor::StaticClass())) {
+		FImportIssues::Report(EImportIssue::MissingClass,
+			TEXT("The level blueprint was left empty"),
+			FString::Printf(TEXT("\"%s\" is the level's script, and the class it is built on (%s) isn't a level script actor this project has."),
+				*Script->GetName().ToString(), Parent != nullptr ? *Parent->GetName() : TEXT("nothing")));
+
+		return false;
+	}
+
+	ULevelScriptBlueprint* Blueprint = Level->GetLevelScriptBlueprint(false);
+
+	if (Blueprint == nullptr) {
+		FImportIssues::Report(EImportIssue::Failed, TEXT("The level wouldn't make a level blueprint"));
+
+		return false;
+	}
+
+	ClearLevelScript(Blueprint);
+
+	const TUniquePtr<IBlueprintImporter> Importer = MakeUnique<IBlueprintImporter>();
+	const TStrongObjectPtr<UObjectSerializer> KeepSerializer(Importer->GetObjectSerializer());
+
+	Script->Package = World->GetOutermost();
+
+	Importer->LevelScript = Blueprint;
+	Importer->Initialize(Script, &Container);
+
+	bool bRead = false;
+
+	try {
+		bRead = Importer->Import();
+	} catch (const char* Exception) {
+		FImportIssues::Report(EImportIssue::Failed, TEXT("Reading the level blueprint threw partway through"), FString(Exception));
+	}
+
+	if (!bRead) {
+		FImportIssues::Report(EImportIssue::Failed,
+			TEXT("The level blueprint couldn't be read"),
+			TEXT("Its script was found, and laying it back out stopped before the blueprint compiled. The level's actors were placed all the same."));
+
+		return false;
+	}
+
+	Level->OnLevelScriptBlueprintChanged(Blueprint);
+
+	ALevelScriptActor* Actor = World->GetLevelScriptActor(Level);
+
+	if (Actor != nullptr && ScriptActor != nullptr && ScriptActor->IsJsonValid()) {
+		ScriptActor->Object = Actor;
+
+		GetObjectSerializer()->Parent = Actor;
+
+		GetObjectSerializer()->DeserializeObjectProperties(RemovePropertiesShared(ScriptActor->GetProperties(), {
+			"MinDrawDistance",
+			"Layers",
+			"ResourceType",
+			"RootComponent",
+			"InputComponent"
+		}), Actor);
+
+		Actor->Modify();
+		Actor->PostEditChange();
+	}
+
+	Blueprint->MarkPackageDirty();
+
+	UE_LOG(LogReflection, Display, TEXT("\"%s\": level blueprint read from \"%s\", %d function graph(s), %d event graph(s), %d variable(s)"),
+		*Name, *Script->GetName().ToString(), Blueprint->FunctionGraphs.Num(), Blueprint->UbergraphPages.Num(), Blueprint->NewVariables.Num());
+
+	return true;
+}
+
+/* The levels being read right now, so a level that names one of them as a sub level does not read it again */
+static TSet<FString> GLevelsReading;
+
 void FLevelRead::ReadSubLevels(const TArray<FString>& Named, FRLevelReadResult& Result) const {
-	for (const FString& Package : Named) {
-		
+	for (const FString& Said : Named) {
+		const FString Package = ToEditorPackagePath(Said);
+
+		if (Package == Result.Level || GLevelsReading.Contains(Package)) {
+			UE_LOG(LogReflection, Display, TEXT("\"%s\" names \"%s\" as a sub level, which is already being read"), *Result.Level, *Package);
+
+			continue;
+		}
+
 		if (PackageHoldsAsset(Package)) continue;
 
 		if (TToolImportFromPath::Import(ToCloudPackagePath(Package))) {
@@ -721,6 +953,9 @@ FRLevelReadResult FLevelRead::Read(const TArray<TSharedPtr<FJsonValue>>& Exports
 
 	Result.Level = Package->GetName();
 
+	GLevelsReading.Add(Result.Level);
+	ON_SCOPE_EXIT { GLevelsReading.Remove(Result.Level); };
+
 	CreateSerializer();
 
 	FUObjectExportContainer Container(Exports);
@@ -740,6 +975,7 @@ FRLevelReadResult FLevelRead::Read(const TArray<TSharedPtr<FJsonValue>>& Exports
 	FUObjectExport* WorldExport = nullptr;
 	FUObjectExport* LevelExport = nullptr;
 	FUObjectExport* WorldSettingsExport = nullptr;
+	FUObjectExport* LevelScriptExport = nullptr;
 
 	for (FUObjectExport* Export : Container.Exports) {
 		if (!Export->IsJsonValid()) continue;
@@ -767,7 +1003,11 @@ FRLevelReadResult FLevelRead::Read(const TArray<TSharedPtr<FJsonValue>>& Exports
 
 		if (Export->GetName().ToString().StartsWith(TEXT("Default__"))) continue;
 
-		if (!LevelScriptNamed.IsNone() && Export->GetName() == LevelScriptNamed) continue;
+		if (!LevelScriptNamed.IsNone() && Export->GetName() == LevelScriptNamed) {
+			LevelScriptExport = Export;
+
+			continue;
+		}
 
 		if (!WorldSettingsNamed.IsNone() && Export->GetName() == WorldSettingsNamed) {
 			WorldSettingsExport = Export;
@@ -909,12 +1149,20 @@ FRLevelReadResult FLevelRead::Read(const TArray<TSharedPtr<FJsonValue>>& Exports
 
 	ReadChildActors(Container, Children, Result);
 
+	if (const int32 Given = GiveLightingIds(World)) {
+		UE_LOG(LogReflection, Display, TEXT("\"%s\": %d mesh LOD(s) and reflection capture(s) given an id of their own to build lighting into"), *Name, Given);
+	}
+
 	if (const int32 Orphans = RemoveOrphanedChildren(World)) {
 		UE_LOG(LogReflection, Display, TEXT("\"%s\": %d child actor(s) no component held any more were removed"), *Name, Orphans);
 	}
 
 	if (Options.WorldSettings && WorldSettingsExport != nullptr) {
 		ReadWorldSettings(World, WorldSettingsExport);
+	}
+
+	if (Options.LevelBlueprint) {
+		Result.bLevelBlueprint = ReadLevelBlueprint(World, Container, LevelScriptExport, Name);
 	}
 
 	if (Options.LODActors) {
@@ -940,12 +1188,14 @@ FRLevelReadResult FLevelRead::Read(const TArray<TSharedPtr<FJsonValue>>& Exports
 		);
 	}
 
-	UE_LOG(LogReflection, Display, TEXT("\"%s\": %d actor(s) placed, %d missing, %d left out (actors=%s, sub levels=%s, world settings=%s, lod actors=%s)"),
+	UE_LOG(LogReflection, Display, TEXT("\"%s\": %d actor(s) placed, %d missing, %d left out, level blueprint %s (actors=%s, sub levels=%s, world settings=%s, lod actors=%s, level blueprint=%s)"),
 		*Name, Result.Placed, Result.Missing(), Result.LeftOut,
+		Result.bLevelBlueprint ? TEXT("read") : TEXT("not read"),
 		*StaticEnum<ERLevelActors>()->GetNameStringByValue(static_cast<int64>(Options.Actors)),
 		Options.SubLevels ? TEXT("on") : TEXT("off"),
 		Options.WorldSettings ? TEXT("on") : TEXT("off"),
-		Options.LODActors ? TEXT("on") : TEXT("off"));
+		Options.LODActors ? TEXT("on") : TEXT("off"),
+		Options.LevelBlueprint ? TEXT("on") : TEXT("off"));
 
 	for (AActor* Seen : World->PersistentLevel->Actors) {
 	}

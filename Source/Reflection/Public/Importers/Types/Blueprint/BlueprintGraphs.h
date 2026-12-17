@@ -77,6 +77,9 @@ struct REFLECTION_API FBlueprintGraphs {
 	/* The entry node of a graph, which is what a function's signature is written on */
 	static UK2Node_FunctionEntry* EntryOf(const UEdGraph* Graph);
 
+	/* Writes what a function takes and gives back onto the entry of a graph made before, answering how many pins changed */
+	static int32 Resign(UEdGraph* Graph, const TArray<TSharedPtr<FJsonValue>>& Declared);
+
 	static UEdGraph* Events(UBlueprint* Blueprint);
 
 	/* Takes back out the event nodes the editor offered and the game's class never carried */
