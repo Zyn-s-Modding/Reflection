@@ -14,6 +14,7 @@
 #include "Modules/Versioning.h"
 #include "Modules/Support.h"
 #include "Modules/Cloud/MirrorBridge.h"
+#include "Importers/Types/World/LevelLightingBuild.h"
 
 #include "Modules/UI/StyleModule.h"
 #include "Modules/UI/SupportedAssets/SupportedAssetsTab.h"
@@ -101,6 +102,8 @@ void FReflectionModule::StartupModule() {
 	/* Mirror's asset browser sends assets here, which the editor has to ask it for */
 	FMirrorBridge::Register();
 
+	FLevelLightingBuild::Register();
+
 #if UE5_1_BEYOND
 	if (!IsRunningCommandlet()) {
 		RegisterNiagaraRepair();
@@ -121,6 +124,8 @@ void FReflectionModule::RegisterNiagaraRepair() {
 #endif
 
 void FReflectionModule::ShutdownModule() {
+	FLevelLightingBuild::Unregister();
+
 #if UE5_1_BEYOND
 	FCoreDelegates::OnPostEngineInit.Remove(NiagaraEditorInit);
 	if (GEditor != nullptr && NiagaraEditorOpen.IsValid()) {

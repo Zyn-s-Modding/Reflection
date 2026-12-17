@@ -60,6 +60,9 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "UObject/StrongObjectPtr.h"
 
+#include "Importers/Types/World/BuiltDataRead.h"
+#include "Importers/Types/World/LevelLightingBuild.h"
+
 static const FName GActorOuter = TEXT("PersistentLevel");
 
 namespace {
@@ -94,9 +97,16 @@ namespace {
 	}
 
 	FName NamedExport(const FUObjectJsonValueExport& Reference) {
-		const FString Named = Reference.GetString(TEXT("ObjectName"));
+		FString Named = StripObjectOuter(Reference.GetString(TEXT("ObjectName")));
 
-		return Named.IsEmpty() ? FName() : FName(*GetObjectNameFromOuter(Named));
+		int32 Cut = INDEX_NONE;
+		for (int32 Index = Named.Len() - 1; Index >= 0 && Cut == INDEX_NONE; Index--) {
+			if (Named[Index] == TEXT('.') || Named[Index] == TEXT(':')) Cut = Index;
+		}
+
+		if (Cut != INDEX_NONE) Named.RightChopInline(Cut + 1);
+
+		return Named.IsEmpty() ? FName() : FName(*Named);
 	}
 
 	FString AssetOfClass(const FUObjectExport* Export) {
@@ -394,7 +404,7 @@ void FLevelRead::ReadChildActors(FUObjectExportContainer& Container, const TArra
 	}
 }
 
-int32 FLevelRead::RemoveOrphanedChildren(UWorld* World) const {
+int32 FLevelRead::RemoveOrphanedChildren(UWorld* World, const TSet<FName>& Listed) const {
 	if (World == nullptr || World->PersistentLevel == nullptr) return 0;
 
 	TSet<AActor*> Owned;
@@ -415,7 +425,15 @@ int32 FLevelRead::RemoveOrphanedChildren(UWorld* World) const {
 	for (AActor* Actor : World->PersistentLevel->Actors) {
 		if (Actor == nullptr || Actor->IsPendingKill() || Owned.Contains(Actor)) continue;
 
-		if (Actor->GetParentComponent() == nullptr && Actor->GetName().Contains(TEXT("_GEN_VARIABLE_"))) Strays.Add(Actor);
+		if (Actor->GetParentComponent() != nullptr) continue;
+
+		if (Actor->GetName().Contains(TEXT("_GEN_VARIABLE_"))) {
+			Strays.Add(Actor);
+
+			continue;
+		}
+
+		if (Listed.Num() > 0 && !Listed.Contains(Actor->GetFName()) && Actor->GetClass()->ClassGeneratedBy != nullptr) Strays.Add(Actor);
 	}
 
 	int32 Removed = 0;
@@ -1134,6 +1152,81 @@ FRLevelReadResult FLevelRead::Read(const TArray<TSharedPtr<FJsonValue>>& Exports
 		}
 	}
 
+	int32 Owned = 0;
+
+	for (const TPair<FUObjectExport*, AActor*>& Pair : Placed) {
+		const FUObjectJsonValueExport Says = Pair.Key->GetPropertiesAsValue();
+
+		if (!Says.Has(TEXT("InstanceComponents"))) continue;
+
+		AActor* Actor = Pair.Value;
+
+		TArray<TPair<UActorComponent*, FUObjectExport*>> Held;
+
+		for (const FUObjectJsonValueExport& Named : Says.GetArray(TEXT("InstanceComponents"))) {
+			if (!Named.JsonObject.IsValid() || !Named.Has(TEXT("ObjectName"))) continue;
+
+			FUObjectExport* Export = Container.GetExportByObjectPath(Named);
+
+			if (Export == nullptr || !Export->IsJsonValid()) continue;
+
+			if (Export->Object == nullptr) GetObjectSerializer()->SpawnExport(Export);
+
+			UActorComponent* Component = Cast<UActorComponent>(Export->Object);
+
+			if (Component == nullptr || Component->GetOuter() != Actor) continue;
+
+			Held.Add(TPair<UActorComponent*, FUObjectExport*>(Component, Export));
+		}
+
+		Actor->ClearInstanceComponents(false);
+
+		for (const TPair<UActorComponent*, FUObjectExport*>& One : Held) {
+			UActorComponent* Component = One.Key;
+
+			GetObjectSerializer()->Parent = Actor;
+			GetObjectSerializer()->DeserializeObjectProperties(One.Value->GetProperties(), Component);
+
+			Component->CreationMethod = EComponentCreationMethod::Instance;
+
+			Actor->AddInstanceComponent(Component);
+
+			if (USceneComponent* Scene = Cast<USceneComponent>(Component)) {
+				const FUObjectJsonValueExport Its = One.Value->GetPropertiesAsValue();
+
+				USceneComponent* Above = nullptr;
+
+				if (Its.Has(TEXT("AttachParent"))) {
+					if (FUObjectExport* Parent = Container.GetExportByObjectPath(Its.GetObject(TEXT("AttachParent")))) {
+						if (Parent->Object == nullptr && Parent->IsJsonValid()) GetObjectSerializer()->SpawnExport(Parent);
+
+						Above = Cast<USceneComponent>(Parent->Object);
+					}
+				}
+
+				if (Above == nullptr && Scene != Actor->GetRootComponent()) Above = Actor->GetRootComponent();
+
+				const FName Socket = Its.Has(TEXT("AttachSocketName")) ? FName(*Its.GetString(TEXT("AttachSocketName"))) : NAME_None;
+
+				if (Above != nullptr && Above != Scene) {
+					if (Scene->IsRegistered()) {
+						Scene->AttachToComponent(Above, FAttachmentTransformRules::KeepRelativeTransform, Socket);
+					} else {
+						Scene->SetupAttachment(Above, Socket);
+					}
+				}
+			}
+
+			if (!Component->IsRegistered()) Component->RegisterComponent();
+
+			Owned++;
+		}
+	}
+
+	if (Owned > 0) {
+		UE_LOG(LogReflection, Display, TEXT("\"%s\": %d component(s) added to actors in the level were kept on them"), *Name, Owned);
+	}
+
 	for (const TPair<FUObjectExport*, AActor*>& Pair : Placed) {
 		TInlineComponentArray<USceneComponent*> Components;
 		Pair.Value->GetComponents(Components);
@@ -1153,7 +1246,13 @@ FRLevelReadResult FLevelRead::Read(const TArray<TSharedPtr<FJsonValue>>& Exports
 		UE_LOG(LogReflection, Display, TEXT("\"%s\": %d mesh LOD(s) and reflection capture(s) given an id of their own to build lighting into"), *Name, Given);
 	}
 
-	if (const int32 Orphans = RemoveOrphanedChildren(World)) {
+	TSet<FName> InLevel;
+
+	for (FUObjectExport* Export : Container.Exports) {
+		if (Export != nullptr && Export->IsJsonValid() && Export->GetOuter() == GActorOuter) InLevel.Add(Export->GetName());
+	}
+
+	if (const int32 Orphans = RemoveOrphanedChildren(World, InLevel)) {
 		UE_LOG(LogReflection, Display, TEXT("\"%s\": %d child actor(s) no component held any more were removed"), *Name, Orphans);
 	}
 
@@ -1199,6 +1298,10 @@ FRLevelReadResult FLevelRead::Read(const TArray<TSharedPtr<FJsonValue>>& Exports
 
 	for (AActor* Seen : World->PersistentLevel->Actors) {
 	}
+
+	FBuiltDataRead::Read(World, Path, Container);
+
+	FLevelLightingBuild::MarkForBuild(World);
 
 	FAssetRegistryModule::AssetCreated(World);
 

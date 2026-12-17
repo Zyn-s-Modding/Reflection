@@ -48,4 +48,7 @@ public:
 	/* The level's own blueprint, its graphs laid back out from the script it was cooked as */
 	UPROPERTY(EditAnywhere, DisplayName = "Level Blueprint", Config, Category = LevelSettings)
 	bool LevelBlueprint = true;
+
+	UPROPERTY(EditAnywhere, DisplayName = "Build Lighting When Opened", Config, Category = LevelSettings)
+	bool BuildLighting = true;
 };

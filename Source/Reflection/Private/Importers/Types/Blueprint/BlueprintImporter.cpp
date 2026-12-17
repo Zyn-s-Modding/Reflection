@@ -1463,7 +1463,7 @@ int32 IBlueprintImporter::ConstructOverriddenComponents() {
 
 	if (!Kept.Has(TEXT("Records"))) return 0;
 
-	UInheritableComponentHandler* Handler = Made->GetInheritableComponentHandler(true);
+	UInheritableComponentHandler* Handler = Blueprint->GetInheritableComponentHandler(true);
 
 	if (Handler == nullptr) return 0;
 

@@ -55,7 +55,7 @@ private:
 
 	void ReadChildActors(struct FUObjectExportContainer& Container, const TArray<FUObjectExport*>& Children, FRLevelReadResult& Result);
 
-	int32 RemoveOrphanedChildren(UWorld* World) const;
+	int32 RemoveOrphanedChildren(UWorld* World, const TSet<FName>& Listed) const;
 
 	/* Gives every mesh LOD and reflection capture with no id of its own one, as the lighting build files its results under it */
 	int32 GiveLightingIds(UWorld* World) const;
