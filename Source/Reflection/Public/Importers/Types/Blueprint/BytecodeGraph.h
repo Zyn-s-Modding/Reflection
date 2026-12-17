@@ -355,6 +355,7 @@ private:
 
 	/* Pins waiting on a local that a call further down the list hands out */
 	TArray<TPair<UEdGraphPin*, FString>> Later;
+	TArray<TPair<TWeakObjectPtr<UK2Node>, FName>> Dangling;
 
 	/* The name a value is read under, against the event that hands it over */
 	TMap<FString, TPair<TWeakObjectPtr<UK2Node>, FString>> Handed;
@@ -403,6 +404,10 @@ private:
 
 	/* Which statement is being laid down, for telling how near anything else is */
 	int32 Placing = 0;
+	TWeakObjectPtr<UK2Node> LastCall;
+	const UFunction* LastCallFunction = nullptr;
+	FString LastCallSaid;
+	int32 LastCallPlacing = -10;
 
 	/* The Set Members node last laid down for each struct the blueprint keeps, and the statement it was laid down at */
 	TMap<FString, TPair<class UK2Node_SetFieldsInStruct*, int32>> SettingMembers;
@@ -475,6 +480,8 @@ private:
 
 	/* The local the statement being placed is writing, while its expression is read */
 	FString Writing;
+
+	TSharedPtr<FJsonObject> LetRoot;
 
 	/* Macros whose bodies are still being laid out, innermost last */
 	TArray<TPair<const FMacroMatch*, UK2Node*>> Open;

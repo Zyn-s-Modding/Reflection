@@ -49,6 +49,8 @@ struct FForEachLoopMacro final : FMacroPattern {
 
 				if (Into.StartsWith(TEXT("CallFunc_"))) Written.Add(Into);
 
+				if (Into.StartsWith(TEXT("Temp_")) && TokenOf(Statement.GetObject(TEXT("Expression"))) == TEXT("EX_ClassContext")) Written.Add(Into);
+
 				return Written;
 			}
 

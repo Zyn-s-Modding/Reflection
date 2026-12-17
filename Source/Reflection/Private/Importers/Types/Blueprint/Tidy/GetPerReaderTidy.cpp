@@ -125,6 +125,10 @@ struct FGetPerReaderTidy final : FGraphTidy {
 			for (const TPair<UEdGraphPin*, FName>& Reader : Readers) {
 				UK2Node_VariableGet* Own = Copy(Graph, Get);
 
+				if (UEdGraphPin* Was = Get->FindPin(Reader.Value, EGPD_Output)) {
+					Was->BreakLinkTo(Reader.Key);
+				}
+
 				/* Asked of the schema rather than forced, since the reader lets go of the one it had */
 				if (UEdGraphPin* Out = Own->FindPin(Reader.Value, EGPD_Output)) {
 					Schema->TryCreateConnection(Out, Reader.Key);

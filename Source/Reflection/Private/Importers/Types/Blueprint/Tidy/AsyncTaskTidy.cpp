@@ -542,7 +542,9 @@ struct FAsyncTaskTidy final : FGraphTidy {
 				if (Gives == nullptr || Gives->Direction != EGPD_Output || Gives->PinType.PinCategory == UEdGraphSchema_K2::PC_Exec) continue;
 
 				for (UEdGraphPin* Into : TArray<UEdGraphPin*>(Gives->LinkedTo)) {
-					UK2Node_AssignmentStatement* Assign = Into != nullptr ? Cast<UK2Node_AssignmentStatement>(Into->GetOwningNode()) : nullptr;
+					if (Into == nullptr || !Gives->LinkedTo.Contains(Into)) continue;
+
+					UK2Node_AssignmentStatement* Assign = Cast<UK2Node_AssignmentStatement>(Into->GetOwningNode());
 
 					if (Assign == nullptr || Into != Assign->GetValuePin() || Assign->GetVariablePin() == nullptr || Assign->GetVariablePin()->LinkedTo.Num() != 1) continue;
 
@@ -550,38 +552,69 @@ struct FAsyncTaskTidy final : FGraphTidy {
 
 					if (Local == nullptr || Local->GetVariablePin() == nullptr) continue;
 
-					bool bOnlyWrite = true;
+					TArray<UK2Node_AssignmentStatement*> Writers;
+					bool bOnlyFromHere = true;
 
 					for (const UEdGraphPin* Reads : Local->GetVariablePin()->LinkedTo) {
-						const UK2Node_AssignmentStatement* Other = Reads != nullptr ? Cast<UK2Node_AssignmentStatement>(Reads->GetOwningNode()) : nullptr;
+						UK2Node_AssignmentStatement* Other = Reads != nullptr ? Cast<UK2Node_AssignmentStatement>(Reads->GetOwningNode()) : nullptr;
 
-						if (Other != nullptr && Other != Assign && Reads == Other->GetVariablePin()) bOnlyWrite = false;
+						if (Other == nullptr || Reads != Other->GetVariablePin()) continue;
+
+						const UEdGraphPin* Valued = Other->GetValuePin();
+
+						int32 Sources = 0;
+
+						if (Valued != nullptr) {
+							for (const UEdGraphPin* Source : Valued->LinkedTo) {
+								const UEdGraphNode* By = Source != nullptr ? Source->GetOwningNode() : nullptr;
+
+								bool bGoing = false;
+
+								for (const TPair<FName, UK2Node_CustomEvent*>& Answer : Answers) {
+									if (Answer.Value == By) bGoing = true;
+								}
+
+								if (bGoing) continue;
+
+								if (Source != Gives) bOnlyFromHere = false;
+
+								Sources++;
+							}
+						}
+
+						if (Sources != 1) bOnlyFromHere = false;
+
+						Writers.AddUnique(Other);
 					}
 
-					if (!bOnlyWrite) continue;
+
+					if (!bOnlyFromHere || Writers.Num() == 0) continue;
 
 					for (UEdGraphPin* Reads : TArray<UEdGraphPin*>(Local->GetVariablePin()->LinkedTo)) {
-						if (Reads == nullptr || Reads->GetOwningNode() == Assign) continue;
+						if (Reads == nullptr || Writers.Contains(Cast<UK2Node_AssignmentStatement>(Reads->GetOwningNode()))) continue;
 
 						Reads->BreakLinkTo(Local->GetVariablePin());
 						Gives->MakeLinkTo(Reads);
 					}
 
-					UEdGraphPin* Comes = Assign->GetExecPin();
-					UEdGraphPin* Goes = Assign->GetThenPin();
+					for (UK2Node_AssignmentStatement* Writer : Writers) {
+						UEdGraphPin* Comes = Writer->GetExecPin();
+						UEdGraphPin* Goes = Writer->GetThenPin();
 
-					if (Comes != nullptr && Goes != nullptr) {
-						for (UEdGraphPin* From : TArray<UEdGraphPin*>(Comes->LinkedTo)) {
-							for (UEdGraphPin* To : Goes->LinkedTo) {
-								if (From != nullptr && To != nullptr) From->MakeLinkTo(To);
+						if (Comes != nullptr && Goes != nullptr) {
+							for (UEdGraphPin* From : TArray<UEdGraphPin*>(Comes->LinkedTo)) {
+								for (UEdGraphPin* To : Goes->LinkedTo) {
+									if (From != nullptr && To != nullptr) From->MakeLinkTo(To);
+								}
 							}
 						}
+
+						Writer->BreakAllNodeLinks();
+						Graph->RemoveNode(Writer);
 					}
 
-					Assign->BreakAllNodeLinks();
 					Local->BreakAllNodeLinks();
 
-					Graph->RemoveNode(Assign);
 					Graph->RemoveNode(Local);
 				}
 			}
