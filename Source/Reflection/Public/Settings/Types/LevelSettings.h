@@ -50,5 +50,5 @@ public:
 	bool LevelBlueprint = true;
 
 	UPROPERTY(EditAnywhere, DisplayName = "Build Lighting When Opened", Config, Category = LevelSettings)
-	bool BuildLighting = true;
+	bool BuildLighting = false;
 };

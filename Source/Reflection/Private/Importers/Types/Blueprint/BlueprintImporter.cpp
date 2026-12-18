@@ -246,7 +246,7 @@ bool IBlueprintImporter::Import() {
 
 	ConstructBody();
 
-	if (ConstructAnimationEvents() + ConstructComponentEvents() + ConstructInputEvents() + OrderVariables() > 0) {
+	if (ConstructAnimationEvents() + ConstructComponentEvents() + ConstructInputEvents() + ConstructWidgetBindings() + OrderVariables() > 0) {
 		CompileBlueprintGuarded(Blueprint, EBlueprintCompileOptions::SkipGarbageCollection);
 	}
 
@@ -1520,6 +1520,115 @@ int32 IBlueprintImporter::ConstructOverriddenComponents() {
 	}
 
 	return Put;
+}
+
+int32 IBlueprintImporter::ConstructWidgetBindings() {
+	UWidgetBlueprint* WidgetBlueprint = Cast<UWidgetBlueprint>(Blueprint);
+
+	if (WidgetBlueprint == nullptr || !GetAssetDataAsValue().Has(TEXT("Bindings"))) return 0;
+
+	UClass* Owner = WidgetBlueprint->SkeletonGeneratedClass != nullptr ? WidgetBlueprint->SkeletonGeneratedClass : WidgetBlueprint->GeneratedClass;
+
+	if (Owner == nullptr) return 0;
+
+	int32 Bound = 0;
+
+	for (const FUObjectJsonValueExport& Entry : GetAssetDataAsValue().GetArray(TEXT("Bindings"))) {
+		FDelegateEditorBinding Binding;
+		Binding.ObjectName = Entry.GetString(TEXT("ObjectName"));
+		Binding.PropertyName = FName(*Entry.GetString(TEXT("PropertyName")));
+
+		const FString Function = Entry.GetString(TEXT("FunctionName"));
+		const bool bFunction = Entry.GetString(TEXT("Kind")).EndsWith(TEXT("Function"));
+
+		Binding.Kind = bFunction ? EBindingKind::Function : EBindingKind::Property;
+
+		if (Binding.ObjectName.IsEmpty() || Binding.PropertyName.IsNone()) continue;
+
+		TArray<FFieldVariant> Chain;
+		UStruct* Within = Owner;
+		bool bResolved = true;
+
+		if (Entry.Has(TEXT("SourcePath"))) {
+			const FUObjectJsonValueExport Path = Entry.GetObject(TEXT("SourcePath"));
+
+			if (Path.Has(TEXT("Segments"))) {
+				for (const FUObjectJsonValueExport& Segment : Path.GetArray(TEXT("Segments"))) {
+					const FName Name(*Segment.GetString(TEXT("Name")));
+
+					if (Within == nullptr) {
+						bResolved = false;
+
+						break;
+					}
+
+					if (FProperty* Property = FindFProperty<FProperty>(Within, Name)) {
+						Chain.Add(Property);
+
+						if (const FObjectPropertyBase* Object = CastField<FObjectPropertyBase>(Property)) {
+							UClass* Next = Object->PropertyClass;
+
+							if (Next != nullptr && Next->ClassGeneratedBy != nullptr) {
+								if (UBlueprint* Generator = Cast<UBlueprint>(Next->ClassGeneratedBy)) {
+									if (Generator->SkeletonGeneratedClass != nullptr) Next = Generator->SkeletonGeneratedClass;
+								}
+							}
+
+							Within = Next;
+						} else if (const FStructProperty* Struct = CastField<FStructProperty>(Property)) {
+							Within = Struct->Struct;
+						} else {
+							Within = nullptr;
+						}
+					} else if (UFunction* Called = Within->IsA<UClass>() ? Cast<UClass>(Within)->FindFunctionByName(Name) : nullptr) {
+						Chain.Add(Called);
+						Within = nullptr;
+					} else {
+						bResolved = false;
+
+						break;
+					}
+				}
+			}
+		}
+
+		if (bFunction && Function != TEXT("None") && !Function.IsEmpty()) {
+			Binding.FunctionName = FName(*Function);
+
+			for (UEdGraph* Graph : WidgetBlueprint->FunctionGraphs) {
+				if (Graph != nullptr && Graph->GetFName() == Binding.FunctionName) {
+					Binding.MemberGuid = Graph->GraphGuid;
+
+					break;
+				}
+			}
+
+			if (Chain.Num() == 0) {
+				if (UFunction* Getter = Owner->FindFunctionByName(Binding.FunctionName)) {
+					Chain.Add(Getter);
+				}
+			}
+		}
+
+		if (!bResolved || Chain.Num() == 0) {
+			UE_LOG(LogReflection, Warning, TEXT("\"%s\" binds %s.%s to a path that could not be found on the class, so it is left unbound"), *GetAssetName(), *Binding.ObjectName, *Binding.PropertyName.ToString());
+
+			continue;
+		}
+
+		Binding.SourcePath = FEditorPropertyPath(Chain);
+
+		if (!bFunction) {
+			Binding.SourceProperty = Chain.Last().GetFName();
+		}
+
+		WidgetBlueprint->Bindings.Remove(Binding);
+		WidgetBlueprint->Bindings.Add(Binding);
+
+		Bound++;
+	}
+
+	return Bound;
 }
 
 void IBlueprintImporter::BorrowWidgetTree() {

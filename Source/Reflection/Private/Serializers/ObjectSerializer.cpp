@@ -20,6 +20,7 @@
 #include "Misc/ScopeExit.h"
 #include "Engine/Log.h"
 #include "InstancedFoliageActor.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "UObject/Package.h"
 #include "Utilities/JsonHelpers.h"
 #include "Utilities/Containers.h"
@@ -943,6 +944,10 @@ void UObjectSerializer::DeserializeObjectProperties(const TSharedPtr<FJsonObject
 
 	if (AInstancedFoliageActor* FoliageActor = Cast<AInstancedFoliageActor>(Object)) {
 		FFoliageActor::Rebuild(FoliageActor, PropertySerializer);
+	}
+
+	if (UInstancedStaticMeshComponent* Instanced = Cast<UInstancedStaticMeshComponent>(Object)) {
+		FFoliageActor::RestoreInstances(Instanced, PropertySerializer);
 	}
 
 	if (Properties->HasField(TEXT("LODData")) && Cast<UStaticMeshComponent>(Object)) {

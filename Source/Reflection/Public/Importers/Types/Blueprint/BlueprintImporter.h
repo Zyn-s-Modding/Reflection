@@ -92,6 +92,8 @@ protected:
 
 	int32 ConstructInputEvents();
 
+	int32 ConstructWidgetBindings();
+
 	int32 OrderVariables();
 
 	/* Moves the event graph's nodes until each event is entered where the asset entered it. The

@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 
 class AInstancedFoliageActor;
+class UInstancedStaticMeshComponent;
 class UPropertySerializer;
 
 /* Plants back the foliage an instanced foliage actor was carrying.
@@ -18,4 +19,6 @@ public:
 	/* Grows on Actor whatever its own export was carrying, which is looked up among the exports
 	 * the serializer is working through */
 	static void Rebuild(AInstancedFoliageActor* Actor, const UPropertySerializer* Serializer);
+
+	static void RestoreInstances(UInstancedStaticMeshComponent* Component, const UPropertySerializer* Serializer);
 };

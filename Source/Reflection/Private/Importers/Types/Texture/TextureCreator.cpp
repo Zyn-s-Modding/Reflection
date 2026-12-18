@@ -6,6 +6,7 @@
 #include "Engine/TextureCube.h"
 #include "Engine/TextureLightProfile.h"
 #include "Engine/TextureRenderTarget2D.h"
+#include "Engine/CanvasRenderTarget2D.h"
 #include "Engine/VolumeTexture.h"
 #include "MediaTexture.h"
 #include "Factories/TextureFactory.h"
@@ -324,7 +325,20 @@ bool FTextureCreator::CreateVolumeTexture(UTexture*& OutVolumeTexture, const TAr
 bool FTextureCreator::CreateRenderTarget2D(UTexture*& OutRenderTarget2D, const TSharedPtr<FJsonObject>& Export) {
 	UTextureRenderTargetFactoryNew* TextureFactory = NewObject<UTextureRenderTargetFactoryNew>();
 	TextureFactory->AddToRoot();
-	UTextureRenderTarget2D* RenderTarget2D = Cast<UTextureRenderTarget2D>(TextureFactory->FactoryCreateNew(UTextureRenderTarget2D::StaticClass(), Package, *AssetName, RF_Standalone | RF_Public, nullptr, GWarn));
+	FString Kind;
+	const bool bCanvas = Export.IsValid() && Export->TryGetStringField(TEXT("Type"), Kind) && Kind == TEXT("CanvasRenderTarget2D");
+	UClass* Wanted = bCanvas ? UCanvasRenderTarget2D::StaticClass() : UTextureRenderTarget2D::StaticClass();
+
+	if (UObject* Before = StaticFindObjectFast(nullptr, Package, FName(*AssetName))) {
+		if (Before->GetClass() != Wanted) {
+			Before->ClearFlags(RF_Standalone | RF_Public);
+			Before->Rename(*MakeUniqueObjectName(GetTransientPackage(), Before->GetClass(), Before->GetFName()).ToString(), GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional | REN_ForceNoResetLoaders);
+		}
+	}
+
+	UTextureRenderTarget2D* RenderTarget2D = bCanvas
+		? NewObject<UCanvasRenderTarget2D>(Package, FName(*AssetName), RF_Standalone | RF_Public)
+		: Cast<UTextureRenderTarget2D>(TextureFactory->FactoryCreateNew(UTextureRenderTarget2D::StaticClass(), Package, *AssetName, RF_Standalone | RF_Public, nullptr, GWarn));
 
 	if (RenderTarget2D == nullptr) {
 		return false;

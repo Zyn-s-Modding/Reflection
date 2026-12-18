@@ -8,6 +8,7 @@
 #include "FoliageType.h"
 #include "InstancedFoliage.h"
 #include "InstancedFoliageActor.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/Package.h"
 #include "Modules/Toolbar/Tools/ImportFromPath.h"
 #include "Serializers/PropertySerializer.h"
@@ -108,6 +109,34 @@ namespace {
 				FVector(Scale.GetNumber(TEXT("X")), Scale.GetNumber(TEXT("Y")), Scale.GetNumber(TEXT("Z")))
 			));
 		}
+	}
+}
+
+void FFoliageActor::RestoreInstances(UInstancedStaticMeshComponent* Component, const UPropertySerializer* Serializer) {
+	if (Component == nullptr || Serializer == nullptr || Serializer->ExportsContainer == nullptr) return;
+	if (Cast<AInstancedFoliageActor>(Component->GetOwner()) != nullptr || Component->GetTypedOuter<AInstancedFoliageActor>() != nullptr) return;
+
+	const FUObjectExport* Export = nullptr;
+
+	for (const FUObjectExport* Candidate : Serializer->ExportsContainer->Exports) {
+		if (Candidate != nullptr && Candidate->Object == Component) {
+			Export = Candidate;
+
+			break;
+		}
+	}
+
+	if (Export == nullptr || !Export->IsJsonValid()) return;
+
+	TArray<FTransform> Transforms;
+	ReadInstances(Export, Transforms);
+
+	if (Transforms.Num() == 0 && !Export->Has(TEXT("PerInstanceSMData"))) return;
+
+	Component->ClearInstances();
+
+	for (const FTransform& Transform : Transforms) {
+		Component->AddInstance(Transform);
 	}
 }
 
